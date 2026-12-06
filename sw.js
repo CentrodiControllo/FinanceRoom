@@ -1,5 +1,5 @@
-const cacheName = 'finance-room-ui-3';
-const shell = ['./', './index.html', './style.css?v=3', './app.mjs?v=3', './workspace.mjs',
+const cacheName = 'finance-room-ui-4';
+const shell = ['./', './index.html', './style.css?v=4', './app.mjs?v=4', './workspace.mjs?v=4',
   './ledger.mjs', './schema.mjs', './crypto.mjs', './session.mjs', './demo.mjs', './firebase.mjs',
   './manifest.webmanifest', './icon.svg'];
 const allowed = new Set(shell.map(path => new URL(path, self.registration.scope).href));
@@ -10,7 +10,7 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil(caches.keys().then(keys => Promise.all(keys
     .filter(key => key.startsWith('finance-room-ui-') && key !== cacheName)
-    .map(key => caches.delete(key)))));
+    .map(key => caches.delete(key)))).then(() => self.clients.claim()));
 });
 self.addEventListener('message', event => {
   if (event.data === 'apply-update') void self.skipWaiting();

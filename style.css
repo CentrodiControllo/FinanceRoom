@@ -101,6 +101,8 @@ output { display: block; padding: .8rem; border-radius: .6rem; background: light
 .topline h1 { margin: 0 }
 .actions { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin-block: .6rem }
 .toolbar-actions { margin: 0 }
+.visibility-toggle { gap: .45rem }
+.visibility-toggle svg { width: 1.15rem; height: 1.15rem; flex: none }
 .nav { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .55rem; margin-top: .9rem }
 .nav > button, .nav summary { width: 100%; text-align: center }
 .nav details { position: relative; min-width: 0 }

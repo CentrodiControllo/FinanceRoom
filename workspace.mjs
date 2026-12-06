@@ -686,7 +686,22 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
     const controls = element('div', '', top, 'actions toolbar-actions');
     const link = element('a', 'ControlRoom', controls, 'pill');
     link.href = parentLink;
-    button(controls, privacy ? 'Mostra importi' : 'Nascondi importi', () => { privacy = !privacy; render(); });
+    const visibility = button(controls, privacy ? 'Mostra importi' : 'Nascondi importi', () => {
+      privacy = !privacy;
+      render();
+      root.querySelector('.visibility-toggle')?.focus();
+    }, 'visibility-toggle');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.8');
+    const shape = document.createElementNS(svg.namespaceURI, 'path');
+    shape.setAttribute('d', 'M2 12s3.7-6 10-6 10 6 10 6-3.7 6-10 6-10-6-10-6Z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z' +
+      (privacy ? '' : ' M3 3l18 18'));
+    svg.append(shape);
+    visibility.prepend(svg);
     button(controls, 'Blocca', lock);
     button(controls, 'Esci', exit);
     const nav = element('nav', '', toolbar, 'nav');
