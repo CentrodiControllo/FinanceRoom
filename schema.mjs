@@ -14,7 +14,7 @@ export const schemas = {
     ['type', 'Tipologia', { bank: 'Conto corrente', cash: 'Contanti', card: 'Prepagata', deposit: 'Deposito',
       savings: 'Risparmio', investment: 'Investimenti', other: 'Altro' }],
     amount('initial', 'Saldo iniziale'), date('date', 'Data del saldo iniziale'),
-    ['color', 'Colore', 'color'], ['icon', 'Icona', 'text', true], note,
+    ['color', 'Colore', 'color'], ['icon', 'Icona', 'accountIcon', true], note,
     ['excluded', 'Escludi dalle disponibilità', 'checkbox'], ['archived', 'Archiviato', 'checkbox']]],
   category: ['Categorie', [name, ['parent', 'Categoria principale', '@category', true],
     ['color', 'Colore', 'color'], ['icon', 'Icona', 'text', true], ['archived', 'Archiviata', 'checkbox']]],

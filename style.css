@@ -118,6 +118,22 @@ output { display: block; padding: .8rem; border-radius: .6rem; background: light
 .fields { margin: .7rem 0 1rem; grid-template-columns: repeat(auto-fit,minmax(min(100%, 12rem),1fr));
   align-items: end; padding: .8rem; border: 1px solid #fff8; border-radius: 14px; background: light-dark(#fff4,#12262060) }
 .fields .actions { margin: 0 }
+.account-icon-picker { grid-column: 1 / -1; margin: 0; min-width: 0; padding: .65rem;
+  border: 1px solid light-dark(#fff,#ffffff50); border-radius: 14px }
+.account-icon-picker legend { padding-inline: .35rem; font-weight: 600 }
+.account-icon-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,6rem),1fr)); gap: .45rem }
+.account-icon-choice { display: block; position: relative; cursor: pointer }
+.account-icon-choice input { position: absolute; inset: 0; opacity: 0; margin: 0; width: 100%; height: 100%; cursor: pointer }
+.account-icon-tile { display: grid; justify-items: center; align-content: center; gap: .2rem; min-height: 4.1rem;
+  padding: .35rem; border: 1px solid light-dark(#ffffffd9,#ffffff50); border-radius: 12px;
+  background: light-dark(#ffffffe0,#182824); color: var(--text); font-size: .875rem;
+  text-align: center; overflow-wrap: anywhere }
+.account-icon-choice input:checked + .account-icon-tile { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent);
+  background: light-dark(var(--pale),var(--deep)) }
+.account-icon-choice input:focus-visible + .account-icon-tile { outline: 3px solid light-dark(#204e91,#ffc875); outline-offset: 2px }
+.account-icon-tile svg, .account-name svg { width: 1.4rem; height: 1.4rem; flex: none }
+.account-name { display: inline-flex; align-items: center; gap: .45rem }
+.account-icon-legacy { max-width: 10ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .customization fieldset { margin-inline: 0; min-width: 0 }
 .customization legend { font-weight: 700 }
 .customization-group { padding: .65rem; border: 1px solid #fff8; border-radius: 14px }

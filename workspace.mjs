@@ -1,6 +1,6 @@
 import { decryptBook, encryptBook, createBackup, readBackup } from './crypto.mjs';
 import { today, month, newBook, cents, records, balances, totals, addMonths, scheduleEntries, amortize } from './ledger.mjs';
-import { schemas, labels, viewGroups } from './schema.mjs';
+import { schemas, labels, viewGroups } from './schema.mjs?v=6';
 
 const currency = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' });
 const format = value => currency.format(value / 100);
@@ -11,6 +11,17 @@ const auditLimit = 2000;
 const dashboardMetrics = ['Saldo complessivo', 'Disponibilità libera', 'Entrate', 'Uscite',
   'Avanzo o disavanzo', 'Risparmi accantonati', 'Patrimonio netto'];
 const defaultAccent = '#56ad91';
+const accountIcons = new Map([
+  ['', ['Nessuna', 'M5 12h14']],
+  ['preset:bank', ['Banca', 'M3 9h18L12 3 3 9Zm2 11h14M7 10v7m5-7v7m5-7v7M3 21h18']],
+  ['preset:wallet', ['Portafoglio', 'M4 6h14a2 2 0 0 1 2 2v10H5a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3h12m3 5h-5a2 2 0 0 0 0 4h5m-5-2h1']],
+  ['preset:cash', ['Contanti', 'M3 6h18v12H3z m12 6a3 3 0 1 0-6 0 3 3 0 0 0 6 0Zm-9 0h1m10 0h1']],
+  ['preset:card', ['Carta', 'M3 5h18v14H3z m0 5h18M6 15h4']],
+  ['preset:savings', ['Risparmio', 'M4 10a6 6 0 0 1 6-4h3l4-2v4l3 2h2v5h-2l-2 2v3h-3l-1-2H8l-1 2H4v-4a5 5 0 0 1 0-6Zm11 0h1M4 11H2']],
+  ['preset:safe', ['Deposito', 'M3 4h18v15H3z m3 15v2m12-2v2m-5-9a2 2 0 1 0-4 0 2 2 0 0 0 4 0Zm3-3v6']],
+  ['preset:chart', ['Investimenti', 'M3 4v16h18M6 15l4-4 4 2 6-7m-5 0h5v5']],
+  ['preset:phone', ['Digitale', 'M7 3h10v18H7z m4 15h2']]
+]);
 const validAccent = value => /^#[\da-f]{6}$/i.test(value ?? '');
 const position = (saved, id, fallback) => Number.isInteger(saved?.[id]?.position) && saved[id].position > 0
   ? saved[id].position : fallback;
@@ -66,6 +77,24 @@ function download(name, content, type) {
 
 function field(parent, spec, value, book, editing) {
   const [name, title, type, optional] = spec;
+  if (type === 'accountIcon') {
+    const picker = element('fieldset', '', parent, 'account-icon-picker');
+    element('legend', title, picker);
+    const choices = element('div', '', picker, 'account-icon-options');
+    const selected = typeof value === 'string' ? value : '';
+    const icons = new Map(accountIcons);
+    if (!icons.has(selected)) icons.set(selected, ['Icona esistente']);
+    for (const [id, [caption, path]] of icons) {
+      const option = element('label', '', choices, 'account-icon-choice');
+      const radio = element('input', '', option);
+      Object.assign(radio, { type: 'radio', name, value: id, checked: id === selected });
+      const tile = element('span', '', option, 'account-icon-tile');
+      if (path) drawAccountIcon(tile, path);
+      else element('span', id, tile, 'account-icon-legacy');
+      element('span', caption, tile);
+    }
+    return picker;
+  }
   const label = element('label', title, parent);
   const options = typeof type === 'object' ? Object.entries(type) : typeof type === 'string' && type.startsWith('@')
     ? records(book, type.slice(1)).filter(row => row.id !== editing && (!row.archived || row.id === value)).map(row => [row.id, row.name]) : null;
@@ -98,11 +127,25 @@ function values(form, specs) {
   const raw = new FormData(form);
   return Object.fromEntries(specs.map(([name, , type, optional]) => {
     const value = raw.get(name);
+    if (type === 'accountIcon') return [name, value ?? ''];
     if (type === 'checkbox') return [name, value === 'on'];
     if (type === 'money') return [name, value ? cents(value) : optional ? 0 : cents(value)];
     if (type === 'decimal' || type === 'integer') return [name, value ? Number(value) : 0];
     return [name, String(value ?? '').trim()];
   }));
+}
+
+function drawAccountIcon(parent, path) {
+  const namespace = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(namespace, 'svg');
+  for (const [name, value] of Object.entries({
+    viewBox: '0 0 24 24', 'aria-hidden': 'true', fill: 'none', stroke: 'currentColor',
+    'stroke-width': '1.65', 'stroke-linecap': 'round', 'stroke-linejoin': 'round'
+  })) svg.setAttribute(name, value);
+  const shape = document.createElementNS(namespace, 'path');
+  shape.setAttribute('d', path);
+  svg.append(shape);
+  parent.append(svg);
 }
 
 function validate(row, book) {
@@ -485,7 +528,13 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
     if (kind === 'account') {
       const current = balances(book);
       table(section, ['Conto', 'Tipologia', 'Saldo', 'Stato', 'Azioni'], records(book, kind).map(row => [
-        row.name, schemas.account[1][1][2][row.type], money(current.get(row.id)), row.archived ? 'Archiviato' : 'Attivo',
+        cell => {
+          const label = element('span', '', cell, 'account-name');
+          const icon = accountIcons.get(row.icon);
+          if (row.icon && icon) drawAccountIcon(label, icon[1]);
+          else if (row.icon) element('span', row.icon, label, 'account-icon-legacy');
+          element('span', row.name, label);
+        }, schemas.account[1][1][2][row.type], money(current.get(row.id)), row.archived ? 'Archiviato' : 'Attivo',
         cell => {
           rowActions(row)(cell);
           button(cell, 'Storico', () => { filter = { period: '', text: '', account: row.id, category: '' }; go('entry'); });
