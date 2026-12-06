@@ -1,0 +1,751 @@
+import { decryptBook, encryptBook, createBackup, readBackup } from './crypto.mjs';
+import { today, month, newBook, cents, records, balances, totals, addMonths, scheduleEntries, amortize } from './ledger.mjs';
+import { schemas, labels, viewGroups } from './schema.mjs';
+
+const currency = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' });
+const format = value => currency.format(value / 100);
+const trashDays = 30 * 86400000;
+const names = { income: 'Entrata', expense: 'Uscita', transfer: 'Trasferimento' };
+const parentLink = 'https://centrodicontrollo.github.io/ControlRoom/';
+const auditLimit = 2000;
+
+function element(tag, value = '', parent, className) {
+  const node = document.createElement(tag);
+  node.textContent = value;
+  if (className) node.className = className;
+  parent?.append(node);
+  return node;
+}
+
+function button(parent, title, action, className) {
+  const node = element('button', title, parent, className);
+  node.type = 'button';
+  node.addEventListener('click', action);
+  return node;
+}
+
+function panel(parent, title) {
+  const result = element('section', '', parent, 'glass-panel panel');
+  if (title) element('h2', title, result);
+  return result;
+}
+
+function table(parent, headers, rows) {
+  if (!rows.length) {
+    element('p', 'Nessun dato da mostrare.', parent, 'muted');
+    return;
+  }
+  const scroll = element('div', '', parent, 'table-scroll');
+  const grid = element('table', '', scroll);
+  const head = element('tr', '', element('thead', '', grid));
+  for (const header of headers) element('th', header, head).scope = 'col';
+  const body = element('tbody', '', grid);
+  for (const row of rows) {
+    const tr = element('tr', '', body);
+    for (const value of row) {
+      const td = element('td', typeof value === 'string' ? value : '', tr);
+      if (typeof value === 'function') value(td);
+    }
+  }
+}
+
+function download(name, content, type) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const link = element('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function field(parent, spec, value, book, editing) {
+  const [name, title, type, optional] = spec;
+  const label = element('label', title, parent);
+  const options = typeof type === 'object' ? Object.entries(type) : typeof type === 'string' && type.startsWith('@')
+    ? records(book, type.slice(1)).filter(row => row.id !== editing && (!row.archived || row.id === value)).map(row => [row.id, row.name]) : null;
+  let input;
+  if (options) {
+    input = element('select', '', label);
+    if (optional || !options.length) element('option', '—', input).value = '';
+    for (const [id, text] of options) element('option', text, input).value = id;
+    if (value !== undefined) input.value = value;
+  } else {
+    input = element('input', '', label);
+    input.type = ({ money: 'text', integer: 'number', decimal: 'number' })[type] || type;
+    if (type === 'money') input.inputMode = 'decimal';
+    if (type === 'integer' || type === 'decimal') input.step = type === 'integer' ? '1' : '0.01';
+    if (type === 'checkbox') {
+      label.className = 'toggle';
+      input.checked = Boolean(value);
+    } else {
+      input.value = value === undefined ? ({ date: optional ? '' : today(), color: '#56ad91' }[type] || '')
+        : type === 'money' ? String(value / 100).replace('.', ',') : value;
+    }
+  }
+  input.name = name;
+  input.required = !optional && type !== 'checkbox';
+  if (input.type === 'text') input.maxLength = 180;
+  return input;
+}
+
+function values(form, specs) {
+  const raw = new FormData(form);
+  return Object.fromEntries(specs.map(([name, , type, optional]) => {
+    const value = raw.get(name);
+    if (type === 'checkbox') return [name, value === 'on'];
+    if (type === 'money') return [name, value ? cents(value) : optional ? 0 : cents(value)];
+    if (type === 'decimal' || type === 'integer') return [name, value ? Number(value) : 0];
+    return [name, String(value ?? '').trim()];
+  }));
+}
+
+function validate(row, book) {
+  const fields = schemas[row.kind][1];
+  for (const [key, title, type, optional] of fields) {
+    const value = row[key];
+    if (!optional && ['text', 'date'].includes(type) && !value) throw Error(title + ' obbligatorio.');
+    if (typeof type === 'string' && type.startsWith('@') && (!optional || value)) {
+      if (!records(book, type.slice(1)).some(ref => ref.id === value)) throw Error(title + ' non disponibile.');
+    }
+    if (type === 'money' && key !== 'initial' && (value < 0 || (!optional && value === 0))) {
+      throw Error(title + ' deve essere positivo.');
+    }
+  }
+  if (row.end && row.end < row.date) throw Error('La data finale precede quella iniziale.');
+  if (row.kind === 'entry') {
+    const account = book.records.find(ref => ref.id === row.account);
+    if (row.date < account.date || row.date > today()) throw Error('Usa una data tra il saldo iniziale del conto e oggi.');
+    if (row.type === 'transfer') {
+      const target = records(book, 'account').find(ref => ref.id === row.target);
+      if (!target || target.id === row.account || row.date < target.date) throw Error('Scegli un conto di destinazione diverso e attivo alla data del trasferimento.');
+      row.category = '';
+    } else row.target = '';
+  }
+  if (row.kind === 'account' && records(book, 'entry').some(entry =>
+    (entry.account === row.id || entry.target === row.id) && entry.date < row.date)) {
+    throw Error('La data del saldo iniziale non può superare la data di un movimento associato.');
+  }
+  if (row.kind === 'category' && row.parent) {
+    const parent = records(book, 'category').find(category => category.id === row.parent);
+    if (parent.parent || records(book, 'category').some(category => category.parent === row.id)) {
+      throw Error('È previsto un solo livello di sottocategorie.');
+    }
+  }
+  if (row.kind === 'schedule' && row.frequency === 'custom' && row.interval < 1) throw Error('Imposta un intervallo di almeno un giorno.');
+  if (row.kind === 'schedule' && row.date < records(book, 'account').find(ref => ref.id === row.account).date) {
+    throw Error('La ricorrenza non può iniziare prima del saldo iniziale del conto.');
+  }
+  if (row.kind === 'asset' && (row.share <= 0 || row.share > 100)) throw Error('La quota di proprietà deve essere tra 0 e 100%.');
+  if (row.kind === 'debt' && row.mode === 'advanced') amortize(row.principal, row.rate, row.months);
+  if (row.kind === 'debtPayment' && row.capital > row.amount) throw Error('La quota capitale supera il pagamento.');
+  if (row.kind === 'saving') {
+    const goal = book.records.find(ref => ref.id === row.goal);
+    const total = goalTotal(book, goal.id, row.id) + row.amount * (row.type === 'deposit' ? 1 : -1);
+    const other = records(book, 'goal').filter(ref => ref.id !== goal.id && ref.account === goal.account)
+      .reduce((sum, ref) => sum + goalTotal(book, ref.id), 0);
+    if (total < 0 || (row.type === 'deposit' && total + other > (balances(book).get(goal.account) || 0))) {
+      throw Error('Accantonamento incompatibile con la disponibilità del conto.');
+    }
+  }
+}
+
+function goalTotal(book, id, exclude) {
+  return records(book, 'saving').filter(row => row.goal === id && row.id !== exclude && row.date <= today())
+    .reduce((total, row) => total + row.amount * (row.type === 'deposit' ? 1 : -1), 0);
+}
+
+function debtTotal(book, row) {
+  const paid = records(book, 'debtPayment').filter(payment => payment.debt === row.id && payment.date <= today())
+    .reduce((total, payment) => total + payment.capital, 0);
+  return Math.max(0, (row.balance || row.principal) - paid);
+}
+
+function assetValue(book, asset) {
+  const newest = records(book, 'valuation').filter(row => row.asset === asset.id && row.date >= asset.date && row.date <= today())
+    .sort((a, b) => b.date.localeCompare(a.date))[0];
+  return Math.round((newest?.value ?? asset.value) * asset.share / 100);
+}
+
+function netWorth(book) {
+  return [...balances(book).values()].reduce((sum, value) => sum + value, 0) +
+    records(book, 'asset').reduce((sum, row) => sum + assetValue(book, row), 0) -
+    records(book, 'debt').reduce((sum, row) => sum + debtTotal(book, row), 0);
+}
+
+function checkBook(book) {
+  if (book?.version !== 1 || !Array.isArray(book.records) || !Array.isArray(book.trash) ||
+      !Array.isArray(book.audit) || !book.preferences || typeof book.preferences !== 'object') {
+    throw Error('Formato archivio non riconosciuto.');
+  }
+  const ids = new Set();
+  for (const row of book.records) {
+    if (!row || typeof row.id !== 'string' || ids.has(row.id) || !Object.hasOwn(schemas, row.kind)) {
+      throw Error('L’archivio contiene record non validi.');
+    }
+    ids.add(row.id);
+    for (const [key, , type] of schemas[row.kind][1]) {
+      const value = row[key];
+      if (value === undefined) continue;
+      if (type === 'money' && !Number.isSafeInteger(value)) throw Error('L’archivio contiene importi non validi.');
+      if (type === 'date' && value && !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw Error('L’archivio contiene date non valide.');
+    }
+  }
+  if (book.trash.some(row => !row?.record?.id || typeof row.at !== 'number') ||
+      book.audit.some(row => !row || typeof row.at !== 'number')) throw Error('Storico archivio non valido.');
+  return book;
+}
+
+export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, exit, security, onClose }) {
+  let book = newBook();
+  let revision = 0;
+  let closed = false;
+  let ready = false;
+  let pending = false;
+  let privacy = true;
+  let page = 'dashboard';
+  let editing;
+  let editingRevision = 0;
+  let filter = { period: month(), text: '', account: '', category: '' };
+  let forecastMonths = 12;
+  let scenarioId = '';
+  let stop = () => {};
+  let backupBeforeRestore = false;
+  let body;
+  let toolbar;
+  const alive = () => !closed && Boolean(guardedKey());
+  const money = value => privacy ? '••••••' : format(value);
+  const say = value => { if (!closed) status.textContent = value; };
+  const lookup = id => book.records.find(row => row.id === id)?.name || '—';
+
+  onClose(() => {
+    closed = true;
+    stop();
+    book = newBook();
+    editing = null;
+    document.documentElement.removeAttribute('data-theme');
+    document.documentElement.style.removeProperty('--transparency');
+  });
+
+  function applyPreferences() {
+    const theme = book.preferences.theme;
+    if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+    else document.documentElement.removeAttribute('data-theme');
+    document.documentElement.style.setProperty('--transparency', Math.max(0, Math.min(1, Number(book.preferences.transparency ?? .5))));
+  }
+
+  async function accept(envelope) {
+    if (!alive() || !envelope || envelope.revision <= revision) return;
+    const value = checkBook(await decryptBook(guardedKey(), uid, envelope));
+    if (!alive() || envelope.revision <= revision) return;
+    book = value;
+    revision = envelope.revision;
+    backupBeforeRestore = false;
+    applyPreferences();
+    if (!editing) render();
+    else say('Dati aggiornati da un altro dispositivo. Annulla la modifica e riaprila.');
+  }
+
+  async function save(change, message, action) {
+    if (!alive() || pending || !ready) return;
+    pending = true;
+    say('Salvataggio in corso…');
+    try {
+      const expected = revision;
+      const next = structuredClone(book);
+      next.trash = next.trash.filter(row => row.at + trashDays > Date.now());
+      change(next);
+      if (action) next.audit = [{ at: Date.now(), action }, ...next.audit].slice(0, auditLimit);
+      const envelope = await encryptBook(guardedKey(), uid, next);
+      if (!alive()) return;
+      await backend.saveBook(uid, envelope, expected);
+      if (!alive()) return;
+      if (revision <= expected + 1) {
+        book = next;
+        revision = expected + 1;
+      }
+      backupBeforeRestore = false;
+      editing = null;
+      applyPreferences();
+      render();
+      say(message);
+    } catch (error) {
+      if (alive()) say(error.message || 'Salvataggio non riuscito.');
+    } finally {
+      pending = false;
+    }
+  }
+
+  function go(target) {
+    page = target;
+    editing = null;
+    say('');
+    render();
+  }
+
+  function downloadBackup(file, password) {
+    return createBackup(book, password).then(envelope => {
+      if (!alive()) return;
+      download(file, JSON.stringify(envelope), 'application/json');
+    });
+  }
+
+  function formIn(container, specs, record, submit, title) {
+    const form = element('form', '', container, 'fields');
+    for (const spec of specs) field(form, spec, record?.[spec[0]], book, record?.id);
+    const actions = element('div', '', form, 'actions');
+    const control = element('button', title, actions, 'primary');
+    control.type = 'submit';
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      try { submit(values(form, specs), form); } catch (error) { say(error.message); }
+    });
+    return actions;
+  }
+
+  function edit(kind, row) {
+    page = kind;
+    editing = { ...row, kind };
+    editingRevision = revision;
+    if (kind === 'asset') editing.share ??= 100;
+    render();
+    body.querySelector('input,select')?.focus();
+  }
+
+  function ledgerEditor(section, kind) {
+    const source = editing;
+    const actions = formIn(section, schemas[kind][1], source, data => {
+      if (editingRevision !== revision) throw Error('I dati sono cambiati. Annulla la modifica e riaprila.');
+      const row = { ...source, ...data, id: source.id || source.occurrenceId || crypto.randomUUID(), kind };
+      validate(row, book);
+      void save(next => {
+        if (source.id) {
+          const index = next.records.findIndex(ref => ref.id === source.id);
+          if (index < 0) throw Error('Elemento rimosso da un altro dispositivo.');
+          next.records[index] = row;
+        } else {
+          if (next.records.some(ref => ref.id === row.id)) throw Error('Ricorrenza già registrata.');
+          next.records.push(row);
+          if (source.occurrenceId) next.processed = [...new Set([...(next.processed || []), source.occurrenceId])];
+        }
+      }, 'Modifica salvata.', (source.id ? 'Aggiornamento' : 'Creazione') + ' · ' + labels[kind]);
+    }, 'Salva');
+    button(actions, 'Annulla', () => go(kind));
+  }
+
+  function remove(row) {
+    if (book.records.some(ref => schemas[ref.kind][1].some(([key, , type]) =>
+      typeof type === 'string' && type.startsWith('@') && ref[key] === row.id))) {
+      say('L’elemento è associato ad altri dati. Rimuovi prima i collegamenti.');
+      return;
+    }
+    void save(next => {
+      next.records = next.records.filter(ref => ref.id !== row.id);
+      next.trash.unshift({ record: row, at: Date.now() });
+      if (row.kind === 'entry' && row.id.includes('@')) {
+        next.processed = [...new Set([...(next.processed || []), row.id])];
+      }
+    }, 'Elemento spostato nel cestino.', 'Eliminazione · ' + labels[row.kind]);
+  }
+
+  function rowActions(row) {
+    return cell => {
+      button(cell, 'Modifica', () => edit(row.kind, row));
+      button(cell, 'Cestina', () => remove(row));
+    };
+  }
+
+  function matching(entry, period = filter.period) {
+    const fields = [entry.name, entry.note, lookup(entry.account), lookup(entry.category)];
+    return (!period || entry.date.startsWith(period)) &&
+      (!filter.account || entry.account === filter.account || entry.target === filter.account) &&
+      (!filter.category || entry.category === filter.category ||
+        book.records.find(row => row.id === entry.category)?.parent === filter.category) &&
+      (!filter.text || fields.some(value => value?.toLowerCase().includes(filter.text.toLowerCase())));
+  }
+
+  function entryFilters(section) {
+    const selection = [
+      ['period', 'Mese', 'month', true], ['text', 'Cerca', 'text', true],
+      ['account', 'Conto', '@account', true], ['category', 'Categoria', '@category', true]
+    ];
+    formIn(section, selection, filter, data => { filter = data; render(); }, 'Filtra');
+  }
+
+  function dashboards(section) {
+    const list = [...balances(book)].filter(([id]) => !book.records.find(row => row.id === id)?.excluded);
+    const balance = list.reduce((sum, [, value]) => sum + value, 0);
+    const saved = records(book, 'goal').reduce((sum, row) => sum + goalTotal(book, row.id), 0);
+    const date = filter.period || month();
+    const flow = totals(book, date + '-01', date + '-31');
+    const chooser = element('div', '', section, 'actions');
+    const period = field(chooser, ['period', 'Periodo', 'month'], date, book);
+    period.addEventListener('change', () => { filter.period = period.value; render(); });
+    button(chooser, '+ Nuovo movimento', () => edit('entry'), 'primary');
+    const cards = element('div', '', section, 'metrics');
+    const metrics = [['Saldo complessivo', balance], ['Disponibilità libera', balance - saved], ['Entrate', flow.income],
+      ['Uscite', flow.expense], ['Avanzo o disavanzo', flow.net], ['Risparmi accantonati', saved], ['Patrimonio netto', netWorth(book)]];
+    for (const [title, value] of metrics) {
+      if ((book.preferences.hiddenMetrics || []).includes(title)) continue;
+      const card = element('article', '', cards, 'glass-panel metric');
+      element('span', title, card);
+      element('strong', money(value), card);
+    }
+    const grid = element('div', '', section, 'dashboard-grid');
+    const trend = panel(grid, 'Entrate e uscite');
+    charts(trend, date);
+    const due = panel(grid, 'Scadenze e budget');
+    const upcoming = scheduleEntries(book, addMonths(today(), 1)).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 5);
+    table(due, ['Scadenza', 'Data', 'Importo'], upcoming.map(row => [row.name, row.date, money(row.amount)]));
+    if (records(book, 'budget').length) budgetTable(due);
+    const backupAt = book.preferences.backupAt || 0;
+    if (book.records.length && Date.now() - backupAt > 15 * 86400000) {
+      button(section, 'Crea un backup cifrato', () => go('backup'));
+    }
+  }
+
+  function charts(section, date) {
+    const months = Array.from({ length: 6 }, (_, index) => addMonths(date + '-01', index - 5).slice(0, 7));
+    if (privacy) {
+      element('p', 'Mostra gli importi per visualizzare il grafico.', section, 'muted');
+      return;
+    }
+    const series = months.map(period => totals(book, period + '-01', period + '-31'));
+    const max = Math.max(1, ...series.flatMap(row => [row.income, row.expense]));
+    const grid = element('div', '', section, 'chart');
+    for (const [index, row] of series.entries()) {
+      const col = element('div', '', grid, 'chart-column');
+      const bars = element('div', '', col, 'bars');
+      for (const [kind, value] of [['income', row.income], ['expense', row.expense]]) {
+        const bar = element('span', '', bars, kind);
+        bar.style.setProperty('--bar', (value / max * 100) + '%');
+        bar.title = names[kind] + ' ' + format(value);
+      }
+      element('span', months[index].slice(5), col);
+    }
+    element('p', 'Entrate in giada · Uscite in terracotta', section, 'muted');
+  }
+
+  function budgetTable(section) {
+    const lines = records(book, 'budget').map(row => {
+      const current = today();
+      const step = { monthly: 1, quarterly: 3, yearly: 12 }[row.period];
+      let index = 0;
+      for (; index < 1200 && addMonths(row.date, (index + 1) * step) <= current; index++);
+      const start = addMonths(row.date, index * step);
+      const end = addMonths(row.date, (index + 1) * step);
+      const match = entry => entry.category === row.category ||
+        book.records.find(ref => ref.id === entry.category)?.parent === row.category;
+      const used = totals(book, start, end, entry => entry.date < end && match(entry)).expense;
+      const available = row.amount + (row.mode === 'cumulative'
+        ? index * row.amount - totals(book, row.date, start, entry => entry.date < start && match(entry)).expense : 0);
+      const percent = available > 0 ? Math.round(100 * used / available) : used ? 100 : 0;
+      const indicator = percent >= 100 ? ' · Superato o esaurito' : percent >= 80 ? ' · Soglia 80%' : '';
+      return [row.name, money(available), money(used), money(available - used), privacy ? '—' : percent + '%' + indicator, rowActions(row)];
+    });
+    table(section, ['Budget', 'Disponibile', 'Usato', 'Residuo', 'Utilizzo', 'Azioni'], lines);
+  }
+
+  function schedules(section) {
+    const due = scheduleEntries(book, today()).sort((a, b) => a.date.localeCompare(b.date));
+    if (!due.length) return;
+    const box = panel(section, 'Da registrare');
+    table(box, ['Voce', 'Data prevista', 'Importo', 'Azione'], due.map(row => [
+      row.name, row.date, money(row.amount), cell => button(cell, 'Conferma', () => {
+        const { id, ...entry } = row;
+        edit('entry', { ...entry, occurrenceId: id });
+      })
+    ]));
+  }
+
+  function listView(section, kind) {
+    if (kind === 'entry') entryFilters(section);
+    if (kind === 'schedule') schedules(section);
+    if (kind === 'budget') return budgetTable(section);
+    if (kind === 'asset') {
+      const history = panel(section, 'Storico patrimoniale mensile');
+      element('p', 'Patrimonio netto attuale ' + money(netWorth(book)), history);
+      table(history, ['Mese', 'Patrimonio netto'], Object.entries(book.snapshots || {}).sort().reverse()
+        .map(([period, value]) => [period, money(value)]));
+      button(history, 'Aggiorna fotografia del mese', () => save(next => {
+        next.snapshots = { ...next.snapshots, [month()]: netWorth(next) };
+      }, 'Fotografia salvata.', 'Fotografia patrimoniale'));
+    }
+    if (kind === 'account') {
+      const current = balances(book);
+      table(section, ['Conto', 'Tipologia', 'Saldo', 'Stato', 'Azioni'], records(book, kind).map(row => [
+        row.name, schemas.account[1][1][2][row.type], money(current.get(row.id)), row.archived ? 'Archiviato' : 'Attivo',
+        cell => {
+          rowActions(row)(cell);
+          button(cell, 'Storico', () => { filter = { period: '', text: '', account: row.id, category: '' }; go('entry'); });
+        }
+      ]));
+      return;
+    }
+    if (kind === 'entry') {
+      table(section, ['Data', 'Movimento', 'Conto', 'Categoria', 'Importo', 'Azioni'], records(book, kind)
+        .filter(row => matching(row)).sort((a, b) => b.date.localeCompare(a.date)).map(row => [
+          row.date, [names[row.type], row.name].filter(Boolean).join(' · '),
+          lookup(row.account) + (row.target ? ' → ' + lookup(row.target) : ''), lookup(row.category), money(row.amount), rowActions(row)
+        ]));
+      return;
+    }
+    const list = records(book, kind);
+    const summaries = {
+      category: row => lookup(row.parent),
+      schedule: row => row.date + ' · ' + (row.archived ? 'Sospesa' : row.mode === 'automatic' ? 'Automatica' : 'Manuale'),
+      goal: row => money(goalTotal(book, row.id)) + ' / ' + money(row.targetAmount),
+      saving: row => lookup(row.goal) + ' · ' + row.date + ' · ' + money(row.amount),
+      debt: row => money(debtTotal(book, row)) + ' · Residuo',
+      debtPayment: row => lookup(row.debt) + ' · ' + row.date + ' · ' + money(row.amount),
+      asset: row => row.type + ' · ' + money(assetValue(book, row)),
+      valuation: row => lookup(row.asset) + ' · ' + row.date + ' · ' + money(row.value),
+      forecast: row => row.date + ' · ' + money(row.amount),
+      scenario: row => row.date + ' → ' + row.end
+    };
+    table(section, ['Voce', 'Dettagli', 'Azioni'], list.map(row => [
+      row.name || row.note || ({ saving: 'Accantonamento', debtPayment: 'Pagamento', valuation: 'Valutazione' }[kind]),
+      summaries[kind](row), cell => {
+        rowActions(row)(cell);
+        if (kind === 'scenario') button(cell, 'Confronta', () => { scenarioId = row.id; go('planning'); });
+        if (kind === 'debt' && row.mode === 'advanced') button(cell, 'Piano', () => {
+          go('calculator');
+          calculator(body.querySelector('.panel'), row);
+        });
+      }
+    ]));
+  }
+
+  function calculator(section, initial = {}) {
+    section.replaceChildren();
+    element('h2', labels.calculator, section);
+    const result = element('div', '', section);
+    const specs = [['principal', 'Capitale', 'money'], ['rate', 'TAN (%)', 'decimal'], ['months', 'Durata (mesi)', 'integer']];
+    formIn(section, specs, initial, data => {
+      result.replaceChildren();
+      const plan = amortize(data.principal, data.rate, data.months);
+      const interest = plan.reduce((sum, row) => sum + row.interest, 0);
+      element('h3', 'Rata indicativa ' + money(plan[0].payment), result);
+      element('p', 'Interessi ' + money(interest) + ' · Totale ' + money(data.principal + interest), result);
+      table(result, ['Rata', 'Importo', 'Capitale', 'Interessi', 'Residuo'], plan.map(row => [
+        String(row.number), money(row.payment), money(row.capital), money(row.interest), money(row.balance)
+      ]));
+      button(result, 'Usa nella pianificazione', () => {
+        const date = addMonths(today(), 1);
+        edit('scenario', { name: 'Finanziamento simulato', date, end: addMonths(date, data.months - 1), payment: plan[0].payment });
+      });
+    }, 'Calcola');
+    element('p', 'Stima a tasso fisso e rate mensili, con arrotondamento ai centesimi. Eventuali spese contrattuali sono escluse.', section, 'muted');
+    section.append(result);
+  }
+
+  function planning(section) {
+    const specs = [['horizon', 'Orizzonte', { 3: '3 mesi', 6: '6 mesi', 12: '12 mesi', 24: '24 mesi', 60: '60 mesi' }],
+      ['scenario', 'Scenario da confrontare', '@scenario', true]];
+    formIn(section, specs, { horizon: forecastMonths, scenario: scenarioId }, data => {
+      forecastMonths = Number(data.horizon);
+      scenarioId = data.scenario;
+      render();
+    }, 'Aggiorna proiezione');
+    const scenario = book.records.find(row => row.id === scenarioId);
+    let base = [...balances(book)].reduce((sum, [id, value]) => sum +
+      (book.records.find(row => row.id === id)?.excluded ? 0 : value), 0) -
+      records(book, 'goal').reduce((sum, goal) => sum + goalTotal(book, goal.id), 0);
+    let simulated = base;
+    const last = addMonths(today().slice(0, 7) + '-01', forecastMonths - 1).slice(0, 7) + '-31';
+    const events = scheduleEntries(book, last).concat(records(book, 'forecast'));
+    table(section, ['Mese', 'Entrate previste', 'Uscite previste', 'Disponibilità', 'Scenario', 'Differenza'],
+      Array.from({ length: forecastMonths }, (_, index) => {
+        const date = addMonths(today().slice(0, 7) + '-01', index).slice(0, 7);
+        const eventsThisMonth = events.filter(row => row.date > today() && row.date.startsWith(date));
+        const income = eventsThisMonth.filter(row => row.type === 'income').reduce((sum, row) => sum + row.amount, 0);
+        const expense = eventsThisMonth.filter(row => row.type === 'expense').reduce((sum, row) => sum + row.amount, 0);
+        const active = scenario && date >= scenario.date.slice(0, 7) && date <= scenario.end.slice(0, 7);
+        base += income - expense;
+        simulated += income - expense + (active ? scenario.income - scenario.expense - scenario.payment -
+          (date === scenario.date.slice(0, 7) ? scenario.purchase : 0) : 0);
+        return [date, money(income), money(expense), money(base) + (!privacy && base < 0 ? ' · Disponibilità insufficiente' : ''),
+          scenario ? money(simulated) : '—', scenario ? money(simulated - base) : '—'];
+      }));
+    element('p', 'La proiezione usa movimenti previsti e ricorrenze. Registra le rate come ricorrenze per includerle una sola volta.', section, 'muted');
+  }
+
+  function reports(section) {
+    entryFilters(section);
+    const rows = records(book, 'entry').filter(row => matching(row));
+    const report = totals(book, '0000-00-00', '9999-12-31', row => matching(row));
+    const summary = [['Periodo selezionato', money(report.income), money(report.expense), money(report.net)]];
+    if (filter.period) {
+      const previous = addMonths(filter.period + '-01', -1).slice(0, 7);
+      const prev = totals(book, previous + '-01', previous + '-31', entry => matching(entry, previous));
+      summary.push(['Mese precedente', money(prev.income), money(prev.expense), money(prev.net)]);
+    }
+    table(section, ['Periodo', 'Entrate', 'Uscite', 'Avanzo'], summary);
+    const grouped = new Map();
+    for (const row of rows) {
+      if (row.type !== 'expense') continue;
+      const key = row.category + '/' + (row.expenseClass || '');
+      grouped.set(key, (grouped.get(key) || 0) + row.amount);
+    }
+    table(section, ['Categoria', 'Tipo spesa', 'Totale'], [...grouped].map(([key, value]) => {
+      const [category, type] = key.split('/');
+      return [lookup(category), ({ fixed: 'Fissa', variable: 'Variabile', extraordinary: 'Straordinaria' })[type] || '—', money(value)];
+    }));
+    charts(section, filter.period || month());
+    const actions = element('div', '', section, 'actions');
+    if (privacy) {
+      element('p', 'Mostra gli importi per esportare dati leggibili.', actions, 'muted');
+      return;
+    }
+    const data = [['Data', 'Tipo', 'Descrizione', 'Conto', 'Destinazione', 'Categoria', 'Importo EUR'],
+      ...rows.map(row => [row.date, names[row.type], row.name, lookup(row.account), lookup(row.target),
+        lookup(row.category), (row.amount / 100).toFixed(2).replace('.', ',')])];
+    const csv = value => '"' + (/^[=+\-@\t\r\n]/.test(String(value ?? '')) ? "'" : '') + String(value ?? '').replaceAll('"', '""') + '"';
+    button(actions, 'Esporta CSV', () => download('finance-room.csv', '\uFEFF' + data.map(row => row.map(csv).join(';')).join('\r\n'), 'text/csv'));
+    const xml = value => String(value ?? '').replace(/[<>&]/g, char => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[char]);
+    button(actions, 'Esporta per Excel', () => download('finance-room.xml',
+      '<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="Movimenti"><Table>' +
+      data.map(row => '<Row>' + row.map(value => '<Cell><Data ss:Type="String">' + xml(value) + '</Data></Cell>').join('') + '</Row>').join('') +
+      '</Table></Worksheet></Workbook>', 'application/xml'));
+    button(actions, 'Stampa o salva PDF', () => window.print());
+  }
+
+  function settings(section) {
+    const metrics = ['Saldo complessivo', 'Disponibilità libera', 'Entrate', 'Uscite', 'Avanzo o disavanzo', 'Risparmi accantonati', 'Patrimonio netto'];
+    const specs = [['theme', 'Tema', { system: 'Sistema', light: 'Chiaro', dark: 'Scuro' }],
+      ['transparency', 'Trasparenza (0–1)', 'decimal'], ...metrics.map((title, index) => ['m' + index, 'Mostra ' + title, 'checkbox'])];
+    const previous = { theme: 'system', transparency: .5, ...book.preferences };
+    for (const [index, title] of metrics.entries()) previous['m' + index] = !(previous.hiddenMetrics || []).includes(title);
+    formIn(section, specs, previous, data => {
+      if (data.transparency < 0 || data.transparency > 1) throw Error('La trasparenza deve essere tra 0 e 1.');
+      void save(next => {
+        Object.assign(next.preferences, { theme: data.theme, transparency: data.transparency,
+          hiddenMetrics: metrics.filter((_, index) => !data['m' + index]) });
+      }, 'Preferenze salvate.');
+    }, 'Salva preferenze');
+    element('p', 'Finance Room · IDE-011 · 0.3.0', section, 'muted');
+  }
+
+  function backup(section) {
+    element('p', 'Scegli una password per il file cifrato. Ti servirà per ripristinarlo, anche in un altro progetto.', section);
+    const specs = [['password', 'Password del backup (almeno 14 caratteri)', 'password'],
+      ['confirm', 'Ripeti la password del backup', 'password']];
+    formIn(section, specs, null, async (data, form) => {
+      if (data.password.length < 14 || data.password !== data.confirm) { say('Le password devono coincidere e contenere almeno 14 caratteri.'); return; }
+      form.reset();
+      try {
+        await downloadBackup('FinanceRoom-' + today() + '.json', data.password);
+        if (!alive()) return;
+        await save(next => { next.preferences.backupAt = Date.now(); }, 'Backup cifrato scaricato.');
+        backupBeforeRestore = true;
+      } catch { say('Creazione del backup non riuscita.'); }
+    }, 'Scarica backup cifrato');
+    const restore = element('form', '', section, 'fields');
+    const upload = field(restore, ['file', 'File da ripristinare', 'file'], '', book);
+    upload.accept = 'application/json,.json';
+    const password = field(restore, ['password', 'Password del file', 'password'], '', book);
+    const confirm = field(restore, ['confirm', 'Confermo la sostituzione dei dati', 'checkbox'], false, book);
+    const submit = element('button', 'Ripristina', restore, 'primary');
+    submit.type = 'submit';
+    restore.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (!backupBeforeRestore) { say('Scarica prima un backup cifrato dei dati correnti.'); return; }
+      if (!confirm.checked || !upload.files[0] || upload.files[0].size > 1_000_000) {
+        say('Seleziona un file valido e conferma la sostituzione.'); return;
+      }
+      try {
+        const replacement = checkBook(await readBackup(JSON.parse(await upload.files[0].text()), password.value));
+        password.value = '';
+        if (!alive()) return;
+        await save(next => Object.assign(next, { processed: [], ...replacement }), 'Archivio ripristinato.', 'Ripristino backup');
+      } catch { password.value = ''; say('Backup non valido o password errata.'); }
+    });
+  }
+
+  function trash(section) {
+    table(section, ['Elemento', 'Sezione', 'Eliminato', 'Azione'], book.trash.filter(row => row.at + trashDays > Date.now()).map(row => [
+      row.record.name || 'Elemento', labels[row.record.kind], new Date(row.at).toLocaleDateString('it-IT'),
+      cell => button(cell, 'Ripristina', () => {
+        try {
+          if (row.record.occurrenceId && book.records.some(record => record.occurrenceId === row.record.occurrenceId)) throw Error('Ricorrenza già registrata.');
+          validate({ ...row.record }, book);
+          void save(next => {
+            next.records.push(row.record);
+            next.trash = next.trash.filter(ref => ref.record.id !== row.record.id);
+          }, 'Elemento ripristinato.', 'Ripristino · ' + labels[row.record.kind]);
+        } catch (error) { say(error.message); }
+      })
+    ]));
+  }
+
+  function render() {
+    if (!alive() || !ready) return;
+    root.replaceChildren();
+    toolbar = element('header', '', root, 'glass-panel topbar');
+    const top = element('div', '', toolbar, 'topline');
+    element('h1', 'Finance Room', top);
+    const controls = element('div', '', top, 'actions toolbar-actions');
+    const link = element('a', 'ControlRoom', controls, 'pill');
+    link.href = parentLink;
+    button(controls, privacy ? 'Mostra importi' : 'Nascondi importi', () => { privacy = !privacy; render(); });
+    button(controls, 'Blocca', lock);
+    button(controls, 'Esci', exit);
+    const nav = element('nav', '', toolbar, 'nav');
+    nav.setAttribute('aria-label', 'Sezioni');
+    for (const [title, keys] of viewGroups) {
+      if (keys.length === 1) {
+        const node = button(nav, title, () => go(keys[0]));
+        if (page === keys[0]) node.classList.add('primary');
+      } else {
+        const group = element('details', '', nav);
+        const heading = element('summary', title, group, keys.includes(page) ? 'primary' : undefined);
+        if (keys.includes(page)) heading.setAttribute('aria-current', 'true');
+        const menu = element('div', '', group, 'glass-panel menu');
+        for (const key of keys) button(menu, labels[key], key === 'security' ? security : () => go(key));
+      }
+    }
+    body = element('div', '', root, 'workspace-content');
+    const section = panel(body, page === 'calculator' ? '' : labels[page]);
+    if (Object.hasOwn(schemas, page)) {
+      if (editing) ledgerEditor(section, page);
+      else {
+        button(section, '+ Aggiungi', () => edit(page), 'primary');
+        listView(section, page);
+      }
+      return;
+    }
+    ({ dashboard: dashboards, calculator, planning, reports, settings, backup, trash,
+      audit: box => table(box, ['Data', 'Operazione'], book.audit.map(row => [new Date(row.at).toLocaleString('it-IT'), row.action]))
+    })[page](section);
+  }
+
+  root.replaceChildren();
+  element('p', 'Apertura dell’archivio finanziario…', root);
+  void (async () => {
+    try {
+      const value = await backend.book(uid);
+      if (!alive()) return;
+      ready = true;
+      if (value) await accept(value);
+      if (!alive()) return;
+      render();
+      stop = backend.watchBook(uid, snapshot => {
+        void accept(snapshot).catch(() => say('Aggiornamento ricevuto non leggibile.'));
+      }, () => say('Sincronizzazione in tempo reale interrotta.'));
+      const due = scheduleEntries(book, today(), true);
+      const needsSnapshot = book.records.length > 0 && !Object.hasOwn(book.snapshots || {}, month());
+      if (due.length || needsSnapshot) {
+        await save(next => {
+          next.records.push(...due);
+          next.processed = [...new Set([...(next.processed || []), ...due.map(row => row.id)])];
+          if (needsSnapshot) next.snapshots = { ...next.snapshots, [month()]: netWorth(next) };
+        }, due.length ? 'Ricorrenze automatiche registrate.' : 'Fotografia patrimoniale salvata.',
+        due.length ? 'Registrazione ricorrenze' : 'Fotografia patrimoniale');
+      }
+    } catch {
+      if (!alive()) return;
+      root.replaceChildren();
+      element('p', 'Apertura dei dati finanziari non riuscita.', root);
+      button(root, 'Esci', exit);
+    }
+  })();
+}
