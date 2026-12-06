@@ -1,8 +1,8 @@
 import { decryptBook, encryptBook, createBackup, readBackup } from './crypto.mjs';
-import { today, month, newBook, cents, records, balances, totals, addMonths, scheduleEntries, amortize } from './ledger.mjs?v=7';
+import { today, month, newBook, cents, records, balances, totals, addMonths, scheduleEntries, amortize, monthlyBalance } from './ledger.mjs?v=8';
 import { schemas, labels, viewGroups } from './schema.mjs?v=6';
 
-const currency = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' });
+const currency = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR', useGrouping: 'always' });
 const wholeCurrency = new Intl.NumberFormat('it-IT', {
   style: 'currency', currency: 'EUR', minimumFractionDigits: 0, maximumFractionDigits: 0, useGrouping: 'always'
 });
@@ -15,16 +15,24 @@ const auditLimit = 2000;
 const dashboardMetrics = ['Saldo complessivo', 'Disponibilità libera', 'Entrate', 'Uscite',
   'Avanzo o disavanzo', 'Risparmi accantonati', 'Patrimonio netto'];
 const defaultAccent = '#56ad91';
+const calendarMonth = new Intl.DateTimeFormat('it-IT', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+const calendarDay = new Intl.DateTimeFormat('it-IT', { dateStyle: 'medium', timeZone: 'UTC' });
+const percentage = new Intl.NumberFormat('it-IT', { style: 'percent', maximumFractionDigits: 1 });
+const svgNamespace = 'http://www.w3.org/2000/svg';
 const accountIcons = new Map([
   ['', ['Nessuna', 'M5 12h14']],
   ['preset:bank', ['Banca', 'M3 9h18L12 3 3 9Zm2 11h14M7 10v7m5-7v7m5-7v7M3 21h18']],
   ['preset:wallet', ['Portafoglio', 'M4 6h14a2 2 0 0 1 2 2v10H5a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3h12m3 5h-5a2 2 0 0 0 0 4h5m-5-2h1']],
   ['preset:cash', ['Contanti', 'M3 6h18v12H3z m12 6a3 3 0 1 0-6 0 3 3 0 0 0 6 0Zm-9 0h1m10 0h1']],
   ['preset:card', ['Carta', 'M3 5h18v14H3z m0 5h18M6 15h4']],
-  ['preset:savings', ['Risparmio', 'M4 10a6 6 0 0 1 6-4h3l4-2v4l3 2h2v5h-2l-2 2v3h-3l-1-2H8l-1 2H4v-4a5 5 0 0 1 0-6Zm11 0h1M4 11H2']],
-  ['preset:safe', ['Deposito', 'M3 4h18v15H3z m3 15v2m12-2v2m-5-9a2 2 0 1 0-4 0 2 2 0 0 0 4 0Zm3-3v6']],
+  ['preset:credit', ['Carta di credito', 'M3 5h18v14H3z m0 5h18M6 15h4m5 0h3m-1.5-1.5v3']],
+  ['preset:debit', ['Carta di debito', 'M3 5h18v14H3z m0 5h18M6 15h4m5 0h3']],
+  ['preset:prepaid', ['Carta prepagata', 'M3 5h18v14H3z m0 5h18M6 15h3m4 0 2 2 3-4']],
+  ['preset:savings', ['Risparmi', 'M4 10a6 6 0 0 1 6-4h3l4-2v4l3 2h2v5h-2l-2 2v3h-3l-1-2H8l-1 2H4v-4a5 5 0 0 1 0-6Zm11 0h1M4 11H2']],
+  ['preset:safe', ['Conto deposito', 'M3 4h18v15H3z m3 15v2m12-2v2m-5-9a2 2 0 1 0-4 0 2 2 0 0 0 4 0Zm3-3v6']],
   ['preset:chart', ['Investimenti', 'M3 4v16h18M6 15l4-4 4 2 6-7m-5 0h5v5']],
-  ['preset:phone', ['Digitale', 'M7 3h10v18H7z m4 15h2']]
+  ['preset:phone', ['Digitale', 'M7 3h10v18H7z m4 15h2']],
+  ['preset:other', ['Altri conti', 'M4 5h16v14H4z m4-7h.01m4 0h.01m4 0h.01']]
 ]);
 const validAccent = value => /^#[\da-f]{6}$/i.test(value ?? '');
 const position = (saved, id, fallback) => Number.isInteger(saved?.[id]?.position) && saved[id].position > 0
@@ -58,13 +66,22 @@ function table(parent, headers, rows) {
   }
   const scroll = element('div', '', parent, 'table-scroll');
   const grid = element('table', '', scroll);
+  grid.setAttribute('role', 'table');
   const head = element('tr', '', element('thead', '', grid));
-  for (const header of headers) element('th', header, head).scope = 'col';
+  head.setAttribute('role', 'row');
+  for (const header of headers) {
+    const th = element('th', header, head);
+    th.scope = 'col';
+    th.setAttribute('role', 'columnheader');
+  }
   const body = element('tbody', '', grid);
   for (const row of rows) {
     const tr = element('tr', '', body);
-    for (const value of row) {
+    tr.setAttribute('role', 'row');
+    for (const [index, value] of row.entries()) {
       const td = element('td', typeof value === 'string' ? value : '', tr);
+      td.setAttribute('role', 'cell');
+      td.dataset.label = headers[index];
       if (typeof value === 'function') value(td);
     }
   }
@@ -140,13 +157,12 @@ function values(form, specs) {
 }
 
 function drawAccountIcon(parent, path) {
-  const namespace = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(namespace, 'svg');
+  const svg = document.createElementNS(svgNamespace, 'svg');
   for (const [name, value] of Object.entries({
     viewBox: '0 0 24 24', 'aria-hidden': 'true', fill: 'none', stroke: 'currentColor',
     'stroke-width': '1.65', 'stroke-linecap': 'round', 'stroke-linejoin': 'round'
   })) svg.setAttribute(name, value);
-  const shape = document.createElementNS(namespace, 'path');
+  const shape = document.createElementNS(svgNamespace, 'path');
   shape.setAttribute('d', path);
   svg.append(shape);
   parent.append(svg);
@@ -259,6 +275,8 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
   let editing;
   let editingRevision = 0;
   let filter = { period: month(), text: '', account: '', category: '' };
+  let dashboardPeriod = month();
+  let dashboardCategory = null;
   let forecastMonths = 12;
   let scenarioId = '';
   let stop = () => {};
@@ -432,11 +450,30 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
     const list = [...balances(book)].filter(([id]) => !book.records.find(row => row.id === id)?.excluded);
     const balance = list.reduce((sum, [, value]) => sum + value, 0);
     const saved = records(book, 'goal').reduce((sum, row) => sum + goalTotal(book, row.id), 0);
-    const date = filter.period || month();
-    const flow = totals(book, date + '-01', date + '-31');
-    const chooser = element('div', '', section, 'actions');
-    const period = field(chooser, ['period', 'Periodo', 'month'], date, book);
-    period.addEventListener('change', () => { filter.period = period.value; render(); });
+    const date = dashboardPeriod;
+    const flow = monthlyBalance(book, date);
+    if (dashboardCategory !== null && !flow.spending.has(dashboardCategory)) dashboardCategory = null;
+    const chooser = element('div', '', section, 'actions dashboard-tools');
+    const monthPicker = element('div', '', chooser, 'month-picker');
+    const setMonth = value => {
+      dashboardPeriod = value;
+      dashboardCategory = null;
+      render();
+    };
+    const previous = button(monthPicker, '‹', () => {
+      setMonth(addMonths(date + '-01', -1).slice(0, 7));
+      root.querySelector('.month-previous')?.focus();
+    }, 'month-previous');
+    previous.setAttribute('aria-label', 'Mese precedente');
+    const caption = element('strong', calendarMonth.format(new Date(date + '-01T00:00:00Z')), monthPicker, 'month-caption');
+    caption.setAttribute('aria-live', 'polite');
+    const next = button(monthPicker, '›', () => {
+      setMonth(addMonths(date + '-01', 1).slice(0, 7));
+      root.querySelector('.month-next')?.focus();
+    }, 'month-next');
+    next.setAttribute('aria-label', 'Mese successivo');
+    const period = field(chooser, ['period', 'Vai al mese', 'month'], date, book);
+    period.addEventListener('change', () => { if (period.validity.valid && period.value) setMonth(period.value); });
     button(chooser, '+ Nuovo movimento', () => edit('entry'), 'primary');
     const cards = element('div', '', section, 'metrics');
     const metricValues = [balance, balance - saved, flow.income, flow.expense, flow.net, saved, netWorth(book)];
@@ -452,14 +489,121 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
     const grid = element('div', '', section, 'dashboard-grid');
     const trend = panel(grid, 'Entrate e uscite');
     charts(trend, date);
-    const due = panel(grid, 'Scadenze e budget');
-    const upcoming = scheduleEntries(book, addMonths(today(), 1)).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 5);
-    table(due, ['Scadenza', 'Data', 'Importo'], upcoming.map(row => [row.name, row.date, money(row.amount)]));
-    if (records(book, 'budget').length) budgetTable(due);
+    const summary = panel(grid, 'Bilancio mensile');
+    const movements = panel(section, '');
+    movements.classList.add('dashboard-movements');
+    monthlyChart(summary, flow, () => dashboardMovements(movements, flow.entries));
+    dashboardMovements(movements, flow.entries);
     const backupAt = book.preferences.backupAt || 0;
     if (book.records.length && Date.now() - backupAt > 15 * 86400000) {
-      button(section, 'Crea un backup cifrato', () => go('backup'));
+      button(element('div', '', section, 'actions dashboard-backup'), 'Crea un backup cifrato', () => go('backup'));
     }
+  }
+
+  function monthlyChart(section, flow, updateMovements) {
+    if (privacy) {
+      element('p', 'Mostra gli importi per visualizzare il bilancio mensile.', section, 'muted');
+      return;
+    }
+    if (!flow.chartTotal) {
+      element('p', flow.entries.length ? 'Nessuna entrata o uscita nel mese.' : 'Nessun movimento nel mese.', section, 'muted');
+      return;
+    }
+    const categories = [...flow.spending].sort(([a], [b]) => a.localeCompare(b));
+    const hues = [218, 29, 277, 335, 192, 48, 243, 4, 176, 304, 70];
+    const slices = categories.map(([id, value], index) => ({
+      id, value, label: id ? lookup(id) : 'Senza categoria',
+      color: `hsl(${(hues[index % hues.length] + Math.floor(index / hues.length) * 13.7) % 360} 64% ${[45, 37, 55][Math.floor(index / hues.length) % 3]}%)`
+    }));
+    if (flow.net > 0) slices.push({ id: null, value: flow.net, label: 'Residuo', color: '#237753' });
+    const layout = element('div', '', section, 'balance-layout');
+    const ring = element('div', '', layout, 'balance-ring');
+    const center = element('div', '', ring, 'balance-center' + (flow.net < 0 ? ' amount-expense' : ''));
+    element('span', flow.net < 0 ? 'Disavanzo' : 'Residuo', center);
+    element('strong', money(flow.net), center);
+    element('span', flow.income ? percentage.format(flow.net / flow.income) : 'Percentuale non calcolabile', center);
+    const svg = document.createElementNS(svgNamespace, 'svg');
+    svg.setAttribute('viewBox', '0 0 220 220');
+    svg.setAttribute('role', 'group');
+    svg.setAttribute('aria-label', 'Distribuzione del bilancio mensile');
+    ring.prepend(svg);
+    const legend = element('ul', '', layout, 'balance-legend');
+    const controls = [];
+    function choose(id) {
+      dashboardCategory = dashboardCategory === id ? null : id;
+      for (const [control, key] of controls) control.setAttribute('aria-pressed', String(key === dashboardCategory));
+      updateMovements();
+    }
+    let offset = 0;
+    for (const { id, value, label, color } of slices) {
+      const share = 100 * value / flow.chartTotal;
+      const detail = `${label}: ${money(value)} (${percentage.format(share / 100)})`;
+      const segment = document.createElementNS(svgNamespace, 'circle');
+      for (const [key, val] of Object.entries({
+        cx: '110', cy: '110', r: '88', pathLength: '100', fill: 'none', stroke: color,
+        'stroke-width': '32', 'stroke-dasharray': `${share} ${100 - share}`,
+        'stroke-dashoffset': String(-offset), transform: 'rotate(-90 110 110)'
+      })) segment.setAttribute(key, val);
+      offset += share;
+      svg.append(segment);
+      const li = element('li', '', legend);
+      const line = id === null ? element('span', '', li, 'balance-legend-line')
+        : button(li, '', () => choose(id), 'balance-legend-line');
+      element('span', '', line, 'balance-swatch').style.backgroundColor = color;
+      element('span', label, line);
+      element('strong', money(value) + ' · ' + percentage.format(share / 100), line);
+      if (id === null) {
+        segment.setAttribute('aria-hidden', 'true');
+        continue;
+      }
+      segment.setAttribute('role', 'button');
+      segment.setAttribute('tabindex', '0');
+      segment.setAttribute('aria-label', detail);
+      segment.setAttribute('aria-pressed', String(id === dashboardCategory));
+      line.setAttribute('aria-pressed', String(id === dashboardCategory));
+      controls.push([segment, id], [line, id]);
+      segment.addEventListener('click', () => choose(id));
+      segment.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        choose(id);
+      });
+    }
+    element('p', flow.net < 0
+      ? 'Le fette mostrano la ripartizione delle uscite. Il centro indica il disavanzo.'
+      : 'Seleziona una categoria per consultarne le spese qui sotto.', section, 'muted');
+    if (!flow.income) element('p', 'Nessuna entrata nel mese.', section, 'muted');
+  }
+
+  function dashboardMovements(section, entries) {
+    section.replaceChildren();
+    const heading = element('div', '', section, 'panel-heading');
+    element('h2', 'Movimenti del mese', heading);
+    button(heading, 'Vedi tutti', () => {
+      filter = { period: dashboardPeriod, text: '', account: '', category: '' };
+      go('entry');
+    });
+    if (dashboardCategory !== null) {
+      const selected = element('div', '', section, 'actions');
+      element('strong', dashboardCategory ? lookup(dashboardCategory) : 'Senza categoria', selected);
+      button(selected, 'Mostra tutti i movimenti', () => { dashboardCategory = null; render(); });
+    }
+    const visible = entries.filter(row => dashboardCategory === null ||
+      (row.type === 'expense' && (row.category || '') === dashboardCategory));
+    table(section, ['Descrizione', 'Data', 'Categoria', 'Conto', 'Importo'], visible.map(row => [
+      cell => {
+        const label = element('span', '', cell, 'account-name');
+        const icon = book.records.find(ref => ref.id === row.category)?.icon;
+        if (icon) element('span', icon, label, 'account-icon-legacy').setAttribute('aria-hidden', 'true');
+        else drawAccountIcon(label, 'M3 5h8l10 10-6 6L5 11 3 5Zm4 3h.01');
+        element('span', row.name || names[row.type], label);
+      },
+      calendarDay.format(new Date(row.date + 'T00:00:00Z')),
+      row.category ? lookup(row.category) : '—',
+      lookup(row.account) + (row.target ? ' → ' + lookup(row.target) : ''),
+      cell => element('strong', privacy ? money(row.amount) : (row.type === 'income' ? '+' : row.type === 'expense' ? '−' : '') + money(row.amount),
+        cell, privacy ? '' : 'amount-' + row.type)
+    ]));
   }
 
   function charts(section, date) {
@@ -759,7 +903,7 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
         hiddenMetrics: dashboardMetrics.filter((_, index) => metricOptions[index].hidden)
       }), 'Personalizzazione salvata.');
     });
-    element('p', 'Finance Room · IDE-011 · 0.4.0', section, 'muted');
+    element('p', 'Finance Room · IDE-011 · 0.5.0', section, 'muted');
   }
 
   function backup(section) {

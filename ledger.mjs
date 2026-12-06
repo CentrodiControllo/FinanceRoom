@@ -41,6 +41,23 @@ export function totals(book, start, end, predicate = () => true) {
   return { income, expense, net: income - expense };
 }
 
+export function monthlyBalance(book, period, through = today()) {
+  const entries = records(book, 'entry').filter(row => row.date.startsWith(period + '-') && row.date <= through)
+    .reverse().sort((a, b) => b.date.localeCompare(a.date));
+  const spending = new Map();
+  let income = 0;
+  let expense = 0;
+  for (const row of entries) {
+    if (row.type === 'income') income += row.amount;
+    if (row.type !== 'expense') continue;
+    const category = row.category || '';
+    expense += row.amount;
+    spending.set(category, (spending.get(category) ?? 0) + row.amount);
+  }
+  const net = income - expense;
+  return { entries, income, expense, net, spending, chartTotal: Math.max(income, expense) };
+}
+
 export function addMonths(date, offset) {
   const [year, monthNumber, day] = date.split('-').map(Number);
   const target = new Date(Date.UTC(year, monthNumber - 1 + offset, 1));

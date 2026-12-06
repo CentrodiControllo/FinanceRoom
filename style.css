@@ -111,7 +111,8 @@ output { display: block; padding: .8rem; border-radius: .6rem; background: light
 .nav details { position: relative; min-width: 0 }
 .nav summary { list-style: none }
 .nav summary::-webkit-details-marker { display: none }
-.menu { position: absolute; z-index: 4; width: max(100%, 13rem); right: 0; display: grid; gap: .4rem; padding: .65rem;
+.menu { position: absolute; z-index: 4; width: max(100%, 13rem); max-width: calc(100vw - 24px); right: 0; display: grid; gap: .4rem; padding: .65rem;
+  max-height: min(60vh, 29rem); overflow: auto;
   background: light-dark(#e1f4ecf7,#20362ff7) }
 .menu button { justify-content: start; text-align: left }
 .workspace-content { margin-top: .85rem }
@@ -148,12 +149,40 @@ output { display: block; padding: .8rem; border-radius: .6rem; background: light
 .metric strong { font-size: clamp(1.05rem,2vw,1.35rem); overflow-wrap: anywhere }
 .dashboard-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .65rem }
 .dashboard-grid .panel { min-width: 0 }
+.dashboard-tools { gap: .75rem; align-items: end }
+.month-picker { display: flex; align-items: center; gap: .4rem }
+.month-picker button { width: 40px; padding: 0; font-size: 1.4rem; line-height: 1 }
+.month-caption { min-width: 8.5rem; text-align: center; text-transform: capitalize }
+.dashboard-movements, .dashboard-backup { margin-top: 1rem }
+.panel-heading { display: flex; justify-content: space-between; align-items: center; gap: .75rem; flex-wrap: wrap }
+.panel-heading h2 { margin: 0 }
+.balance-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: .85rem }
+.balance-ring { display: grid; place-items: center; width: min(100%, 17rem); margin-inline: auto; aspect-ratio: 1 }
+.balance-ring > * { grid-area: 1 / 1 }
+.balance-ring svg { display: block; width: 100%; height: auto; overflow: visible }
+.balance-ring circle[role=button] { cursor: pointer; transition: stroke-width .15s ease }
+.balance-ring circle[role=button]:is(:hover,:focus-visible,[aria-pressed=true]) { stroke-width: 38 }
+.balance-center { text-align: center; display: grid; justify-items: center; gap: .12rem; max-width: 63%;
+  font-size: .86rem; overflow-wrap: anywhere; pointer-events: none }
+.balance-center strong { font-size: clamp(1rem, 2.4vw, 1.5rem); line-height: 1.13 }
+.balance-legend { list-style: none; display: grid; gap: .4rem; margin: 0; padding: 0 }
+.balance-legend-line { display: grid; grid-template-columns: .75rem minmax(0, 1fr); text-align: left;
+  align-items: center; gap: .2rem .55rem; width: 100%; min-height: 40px; padding: .38rem .55rem;
+  border-radius: .75rem; overflow-wrap: anywhere }
+.balance-legend-line strong { grid-column: 2; font-size: .875rem }
+.balance-legend-line[aria-pressed=true] { box-shadow: inset 0 0 0 2px var(--accent) }
+.balance-swatch { display: block; width: .75rem; height: .75rem; border-radius: 50%; border: 1px solid #fff9 }
+.amount-income { color: light-dark(#15533b,#97ecc5) }
+.amount-expense { color: light-dark(#8d281e,#ffb4a9) }
+.amount-transfer { color: var(--text) }
 .table-scroll { overflow: auto; margin: .85rem 0; border: 1px solid #fff8; border-radius: 12px }
 table { width: 100%; border-collapse: collapse; min-width: 28rem; text-align: left; background: light-dark(#fff4,#11262055) }
 th, td { padding: .6rem .7rem; border-bottom: 1px solid light-dark(#18302c24,#ffffff34); vertical-align: middle }
 th { color: var(--text) }
 tr:last-child td { border-bottom: 0 }
-td button { margin: .15rem; min-height: 34px; padding: .25rem .65rem }
+td button { margin: .15rem; padding: .25rem .65rem }
+td, th { overflow-wrap: anywhere }
+.account-name { min-width: 0; overflow-wrap: anywhere }
 .chart { display: flex; justify-content: space-around; gap: .3rem; padding-top: .5rem }
 .chart-column { width: 100%; text-align: center }
 .bars { height: 7.5rem; display: flex; align-items: end; justify-content: center; gap: .2rem; border-bottom: 1px solid var(--muted) }
@@ -166,8 +195,24 @@ td button { margin: .15rem; min-height: 34px; padding: .25rem .65rem }
   .nav { grid-template-columns: repeat(2, minmax(0,1fr)) }
   .nav > :nth-child(odd) .menu { left: 0; right: auto }
   .dashboard-grid { grid-template-columns: 1fr }
+  .table-scroll { overflow: visible; border: 0 }
+  table, tbody, tr { display: block; min-width: 0 }
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+  tbody { display: grid; gap: .6rem }
+  tbody tr { padding: .35rem; border: 1px solid #fff8; border-radius: .75rem }
+  tbody td { display: grid; grid-template-columns: minmax(5.2rem, 34%) minmax(0, 1fr); align-items: center; gap: .55rem }
+  tbody td::before { content: attr(data-label); color: var(--muted); font-size: .875rem; font-weight: 600 }
+  tbody td[data-label=Azioni], tbody td[data-label=Azione] { display: flex; flex-wrap: wrap }
+  tbody td[data-label=Azioni]::before, tbody td[data-label=Azione]::before { flex: 0 0 100% }
+  tr:last-child td:not(:last-child) { border-bottom: 1px solid light-dark(#18302c24,#ffffff34) }
   .customization-row { grid-template-columns: minmax(0, 1fr) minmax(5rem, .5fr) }
   .customization-row strong { grid-column: 1 / -1 }
+}
+@media (max-width: 440px) {
+  .balance-layout { grid-template-columns: 1fr }
+}
+@media (prefers-reduced-motion: reduce) {
+  .balance-ring circle[role=button] { transition: none }
 }
 @media print {
   :root { color-scheme: light }

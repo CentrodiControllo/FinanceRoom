@@ -1,6 +1,6 @@
-const cacheName = 'finance-room-ui-7';
-const shell = ['./', './index.html', './style.css?v=6', './app.mjs?v=7', './workspace.mjs?v=7',
-  './ledger.mjs?v=7', './schema.mjs?v=6', './crypto.mjs', './session.mjs', './demo.mjs', './firebase.mjs',
+const cacheName = 'finance-room-ui-8';
+const shell = ['./', './index.html', './style.css?v=8', './app.mjs?v=8', './workspace.mjs?v=8',
+  './ledger.mjs?v=8', './schema.mjs?v=6', './crypto.mjs', './session.mjs', './demo.mjs', './firebase.mjs',
   './manifest.webmanifest', './icon.svg'];
 const allowed = new Set(shell.map(path => new URL(path, self.registration.scope).href));
 
