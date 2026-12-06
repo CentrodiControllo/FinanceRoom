@@ -3,26 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>FinanceRoom · Pagina di test</title>
-  <style>
-    body {
-      margin: 0;
-      min-height: 100vh;
-      display: grid;
-      place-items: center;
-      background: #007a5e;
-      color: #fff;
-      font: 1.125rem system-ui, sans-serif;
-    }
-    main { padding: 2rem; text-align: center; }
-    h1 { margin: 0 0 .5rem; font-size: clamp(2.5rem, 8vw, 5rem); }
-    p { margin: 0; }
-  </style>
+  <meta name="referrer" content="no-referrer">
+  <title>Finance Room · Sicurezza</title>
+  <link rel="stylesheet" href="collaudo/style.css">
+  <script type="module" src="collaudo/app.mjs?v=2"></script>
 </head>
 <body>
   <main>
-    <h1>FinanceRoom</h1>
-    <p>Pagina di test</p>
+    <header><p>Finance Room · IDE-011</p><h1>Sicurezza</h1></header>
+    <section id="screen" aria-label="Sessione"><p>Caricamento…</p></section>
+    <p id="status" role="status" aria-live="polite"></p>
   </main>
 </body>
 </html>
