@@ -154,6 +154,10 @@ output { display: block; padding: .8rem; border-radius: .6rem; background: light
 .month-picker button { width: 40px; padding: 0; font-size: 1.4rem; line-height: 1 }
 .month-caption { min-width: 8.5rem; text-align: center; text-transform: capitalize }
 .dashboard-movements, .dashboard-backup { margin-top: 1rem }
+.deadline-alerts { margin-block: 1rem }
+.fields [hidden] { display: none }
+.table-scroll td .pill { margin: .15rem }
+#screen .panel > .panel { margin-block: .85rem }
 .panel-heading { display: flex; justify-content: space-between; align-items: center; gap: .75rem; flex-wrap: wrap }
 .panel-heading h2 { margin: 0 }
 .balance-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: .85rem }

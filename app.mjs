@@ -2,7 +2,7 @@ import {
   createVault, unlockVault, recoverVault, recoveryCode, normalizeCode, encryptSample, decryptSample
 } from './crypto.mjs';
 import { createSession } from './session.mjs';
-import { mountWorkspace } from './workspace.mjs?v=8';
+import { mountWorkspace } from './workspace.mjs?v=9';
 
 const screen = document.querySelector('#screen');
 const status = document.querySelector('#status');

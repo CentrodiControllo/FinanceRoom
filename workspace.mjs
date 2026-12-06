@@ -1,6 +1,8 @@
 import { decryptBook, encryptBook, createBackup, readBackup } from './crypto.mjs';
-import { today, month, newBook, cents, records, balances, totals, addMonths, scheduleEntries, amortize, monthlyBalance } from './ledger.mjs?v=8';
-import { schemas, labels, viewGroups } from './schema.mjs?v=6';
+import { today, month, newBook, cents, records, balances, totals, addMonths, scheduleEntries, amortize, monthlyBalance,
+  currentDeadline, pendingDeadlines, postponeDeadline, payDeadline, reminderAt } from './ledger.mjs?v=9';
+import { schemas, labels, viewGroups } from './schema.mjs?v=9';
+import { calendarFile, googleCalendarLink } from './calendar.mjs?v=9';
 
 const currency = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR', useGrouping: 'always' });
 const wholeCurrency = new Intl.NumberFormat('it-IT', {
@@ -204,6 +206,17 @@ function validate(row, book) {
   if (row.kind === 'schedule' && row.date < records(book, 'account').find(ref => ref.id === row.account).date) {
     throw Error('La ricorrenza non può iniziare prima del saldo iniziale del conto.');
   }
+  if (row.kind === 'deadline') {
+    if (row.deadlineType === 'recurring' && !row.frequency) throw Error('Scegli una frequenza.');
+    if (row.deadlineType === 'recurring' && row.frequency === 'custom' &&
+        (!Number.isInteger(row.interval) || row.interval < 1 || row.interval > 3650)) {
+      throw Error('Imposta una frequenza personalizzata da 1 a 3.650 giorni.');
+    }
+    if (row.reminderAt && row.reminderAt.slice(0, 10) > row.date) throw Error('Il promemoria deve precedere o coincidere con la scadenza.');
+    if (row.date < records(book, 'account').find(ref => ref.id === row.account).date) {
+      throw Error('La scadenza precede il saldo iniziale del conto.');
+    }
+  }
   if (row.kind === 'asset' && (row.share <= 0 || row.share > 100)) throw Error('La quota di proprietà deve essere tra 0 e 100%.');
   if (row.kind === 'debt' && row.mode === 'advanced') amortize(row.principal, row.rate, row.months);
   if (row.kind === 'debtPayment' && row.capital > row.amount) throw Error('La quota capitale supera il pagamento.');
@@ -261,6 +274,7 @@ function checkBook(book) {
   }
   if (book.trash.some(row => !row?.record?.id || typeof row.at !== 'number') ||
       book.audit.some(row => !row || typeof row.at !== 'number')) throw Error('Storico archivio non valido.');
+  if (book.deadlineHistory !== undefined && !Array.isArray(book.deadlineHistory)) throw Error('Storico scadenze non valido.');
   return book;
 }
 
@@ -279,6 +293,7 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
   let dashboardCategory = null;
   let forecastMonths = 12;
   let scenarioId = '';
+  let alertTimer;
   let stop = () => {};
   let backupBeforeRestore = false;
   let body;
@@ -292,6 +307,7 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
   onClose(() => {
     closed = true;
     stop();
+    clearInterval(alertTimer);
     book = newBook();
     editing = null;
     document.documentElement.removeAttribute('data-theme');
@@ -378,7 +394,7 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
   }
 
   function edit(kind, row) {
-    page = kind;
+    page = kind === 'deadline' ? 'schedule' : kind;
     editing = { ...row, kind };
     editingRevision = revision;
     if (kind === 'asset') editing.share ??= 100;
@@ -391,6 +407,11 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
     const actions = formIn(section, schemas[kind][1], source, data => {
       if (editingRevision !== revision) throw Error('I dati sono cambiati. Annulla la modifica e riaprila.');
       const row = { ...source, ...data, id: source.id || source.occurrenceId || crypto.randomUUID(), kind };
+      if (kind === 'deadline' && row.deadlineType === 'single') {
+        row.frequency = '';
+        row.interval = 0;
+        row.end = '';
+      }
       validate(row, book);
       void save(next => {
         if (source.id) {
@@ -404,7 +425,23 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
         }
       }, 'Modifica salvata.', (source.id ? 'Aggiornamento' : 'Creazione') + ' · ' + labels[kind]);
     }, 'Salva');
-    button(actions, 'Annulla', () => go(kind));
+    button(actions, 'Annulla', () => go(kind === 'deadline' ? 'schedule' : kind));
+    if (kind === 'deadline') {
+      const form = actions.closest('form');
+      const type = form.elements.deadlineType;
+      const frequency = form.elements.frequency;
+      const refresh = () => {
+        const recurring = type.value === 'recurring';
+        for (const [control, visible] of [[frequency, recurring], [form.elements.end, recurring],
+          [form.elements.interval, recurring && frequency.value === 'custom']]) {
+          control.closest('label').hidden = !visible;
+          control.disabled = !visible;
+        }
+      };
+      type.addEventListener('change', refresh);
+      frequency.addEventListener('change', refresh);
+      refresh();
+    }
   }
 
   function remove(row) {
@@ -486,6 +523,7 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
       element('span', metricSettings?.[index]?.name || title, card);
       element('strong', money(value), card);
     }
+    deadlineAlerts(section);
     const grid = element('div', '', section, 'dashboard-grid');
     const trend = panel(grid, 'Entrate e uscite');
     charts(trend, date);
@@ -660,6 +698,101 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
     ]));
   }
 
+  function deadlineAlerts(section) {
+    const box = panel(section, '');
+    box.classList.add('deadline-alerts');
+    function refresh() {
+      if (!alive()) return;
+      box.replaceChildren();
+      const heading = element('div', '', box, 'panel-heading');
+      element('h2', 'Avvisi scadenze', heading);
+      button(heading, 'Apri scadenze', () => go('schedule'));
+      const current = today();
+      const clock = new Date();
+      const now = current + 'T' + String(clock.getHours()).padStart(2, '0') + ':' + String(clock.getMinutes()).padStart(2, '0');
+      const legacy = scheduleEntries(book, addMonths(current, 2)).map(row => ({ ...row, due: row.date }));
+      const alerts = [...pendingDeadlines(book), ...legacy].filter(row =>
+        row.due <= current || reminderAt(row, book.preferences.reminders) <= now).sort((a, b) => a.due.localeCompare(b.due));
+      if (!alerts.length) {
+        element('p', 'Nessuna scadenza da segnalare.', box, 'muted');
+        return;
+      }
+      table(box, ['Scadenza', 'Data', 'Stato', 'Importo'], alerts.map(row =>
+        [row.name, row.due, row.due < current ? 'Scaduta' : row.due === current ? 'Oggi' : 'Imminente', money(row.amount)]));
+    }
+    box.classList.add('glass-panel');
+    refresh();
+    alertTimer = setInterval(refresh, 60_000);
+  }
+
+  function deadlineEditor(section) {
+    const { task, deadline } = editing;
+    const selectedRevision = editingRevision;
+    const pay = task === 'pay';
+    const specs = pay ? [
+      ['account', 'Conto di pagamento', '@account'],
+      ['category', 'Categoria e sottocategoria', '@category'],
+      ['date', 'Data effettiva del pagamento', 'date']
+    ] : [['date', 'Nuova data di scadenza', 'date']];
+    element('h3', pay ? 'Conferma pagamento' : 'Posticipa scadenza', section);
+    element('p', deadline.name + ' · ' + money(deadline.amount) + ' · Scadenza ' + deadline.due, section);
+    const actions = formIn(section, specs, { ...deadline, date: pay ? today() : deadline.due }, data => {
+      if (selectedRevision !== revision) throw Error('I dati sono cambiati. Riapri la scadenza.');
+      void save(next => {
+        if (pay) payDeadline(next, deadline.paymentId, data);
+        else postponeDeadline(next, deadline.paymentId, data.date);
+      }, pay ? 'Pagamento registrato.' : 'Scadenza posticipata.', pay ? 'Pagamento scadenza' : 'Posticipo scadenza');
+    }, pay ? 'Registra pagamento' : 'Salva nuova data');
+    actions.closest('form').elements.date[pay ? 'max' : 'min'] = pay ? today() : deadline.due;
+    button(actions, 'Annulla', () => go('schedule'));
+  }
+
+  function calendarActions(parent, row) {
+    const time = reminderAt(row, book.preferences.reminders);
+    const add = element('a', 'Aggiungi al calendario Google', parent, 'pill');
+    add.href = googleCalendarLink(time);
+    add.target = '_blank';
+    add.rel = 'noopener noreferrer';
+    button(parent, 'Scarica ICS', async () => {
+      try {
+        const content = await calendarFile(row.paymentId, time);
+        if (alive()) download('Finance-Room-promemoria.ics', content, 'text/calendar;charset=utf-8');
+      } catch {
+        say('Esportazione del promemoria non riuscita.');
+      }
+    });
+  }
+
+  function deadlines(section) {
+    if (editing?.task) return deadlineEditor(section);
+    if (editing) return ledgerEditor(section, editing.kind);
+    button(section, '+ Nuova scadenza', () => edit('deadline'), 'primary');
+    const pending = panel(section, 'Pagamenti da effettuare');
+    const active = pendingDeadlines(book);
+    table(pending, ['Descrizione', 'Scadenza', 'Conto e categoria', 'Importo', 'Promemoria', 'Azioni'],
+      active.map(row => [
+        row.name, row.due, lookup(row.account) + ' · ' + lookup(row.category), money(row.amount),
+        reminderAt(row, book.preferences.reminders).replace('T', ' '),
+        cell => {
+          const perform = task => { editing = { task, deadline: row }; editingRevision = revision; render(); };
+          button(cell, 'Fatto', () => perform('pay'), 'primary');
+          button(cell, 'Posticipa', () => perform('postpone'));
+          button(cell, 'Modifica', () => edit('deadline', book.records.find(ref => ref.id === row.id)));
+          button(cell, 'Elimina', () => remove(row));
+          calendarActions(cell, row);
+        }
+      ]));
+    if (active.length) element('p', 'Calendario esterno in modalità manuale. Dopo modifica, posticipo, pagamento o eliminazione, aggiorna o rimuovi l’evento già aggiunto nel tuo calendario.', pending, 'muted');
+    const history = panel(section, 'Scadenze completate');
+    table(history, ['Descrizione', 'Scadenza', 'Pagamento', 'Conto e categoria', 'Importo'],
+      [...(book.deadlineHistory || [])].reverse().sort((a, b) => b.date.localeCompare(a.date)).map(row =>
+        [row.name, row.due, row.date, lookup(row.account) + ' · ' + lookup(row.category), money(row.amount)]));
+    if (records(book, 'schedule').length) {
+      const legacy = panel(section, 'Ricorrenze già registrate');
+      listView(legacy, 'schedule');
+    }
+  }
+
   function listView(section, kind) {
     if (kind === 'entry') entryFilters(section);
     if (kind === 'schedule') schedules(section);
@@ -761,7 +894,8 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
       records(book, 'goal').reduce((sum, goal) => sum + goalTotal(book, goal.id), 0);
     let simulated = base;
     const last = addMonths(today().slice(0, 7) + '-01', forecastMonths - 1).slice(0, 7) + '-31';
-    const events = scheduleEntries(book, last).concat(records(book, 'forecast'));
+    const events = scheduleEntries(book, last).concat(records(book, 'forecast'),
+      pendingDeadlines(book).map(row => ({ ...row, type: 'expense', date: row.due })));
     table(section, ['Mese', 'Entrate previste', 'Uscite previste', 'Disponibilità', 'Scenario', 'Differenza'],
       Array.from({ length: forecastMonths }, (_, index) => {
         const date = addMonths(today().slice(0, 7) + '-01', index).slice(0, 7);
@@ -829,6 +963,13 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
     const transparency = field(appearance, ['transparency', 'Trasparenza (0–1)', 'decimal'], prefs.transparency ?? .5, book);
     transparency.min = '0';
     transparency.max = '1';
+    const reminders = element('fieldset', '', form, 'fields');
+    element('legend', 'Promemoria e calendario', reminders);
+    const days = field(reminders, ['reminderDays', 'Anticipo predefinito in giorni', 'integer'], prefs.reminders?.days ?? 3, book);
+    days.min = '0';
+    days.max = '365';
+    field(reminders, ['reminderTime', 'Orario predefinito', 'time'], prefs.reminders?.time || '09:00', book);
+    element('p', 'Calendario esterno: modalità manuale. Da ogni scadenza puoi scaricare il file ICS o aprire l’evento precompilato in Google Calendar.', reminders);
 
     function options(container, id, original, saved, defaultPosition, visible, canHide = true) {
       const row = element('div', '', container, 'customization-row');
@@ -899,11 +1040,12 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
         appName: text('appName') || 'Finance Room',
         accent: validAccent(accent) ? accent : defaultAccent,
         theme: text('theme'), transparency: Number(data.get('transparency')),
+        reminders: { days: Number(data.get('reminderDays')), time: text('reminderTime') },
         navigation: { groups, sections }, metrics: metricOptions,
         hiddenMetrics: dashboardMetrics.filter((_, index) => metricOptions[index].hidden)
       }), 'Personalizzazione salvata.');
     });
-    element('p', 'Finance Room · IDE-011 · 0.5.0', section, 'muted');
+    element('p', 'Finance Room · IDE-011 · 0.6.0', section, 'muted');
   }
 
   function backup(section) {
@@ -937,7 +1079,7 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
         const replacement = checkBook(await readBackup(JSON.parse(await upload.files[0].text()), password.value));
         password.value = '';
         if (!alive()) return;
-        await save(next => Object.assign(next, { processed: [], ...replacement }), 'Archivio ripristinato.', 'Ripristino backup');
+        await save(next => Object.assign(next, { processed: [], deadlineHistory: [], ...replacement }), 'Archivio ripristinato.', 'Ripristino backup');
       } catch { password.value = ''; say('Backup non valido o password errata.'); }
     });
   }
@@ -960,6 +1102,7 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
 
   function render() {
     if (!alive() || !ready) return;
+    clearInterval(alertTimer);
     root.replaceChildren();
     toolbar = element('header', '', root, 'glass-panel topbar');
     const top = element('div', '', toolbar, 'topline');
@@ -1012,6 +1155,7 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
     body = element('div', '', root, 'workspace-content');
     const section = panel(body, page === 'calculator' ? '' : page === 'dashboard'
       ? groups?.dashboard?.name || labels.dashboard : sectionName(page));
+    if (page === 'schedule') return deadlines(section);
     if (Object.hasOwn(schemas, page)) {
       if (editing) ledgerEditor(section, page);
       else {

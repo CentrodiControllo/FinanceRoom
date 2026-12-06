@@ -66,18 +66,74 @@ export function addMonths(date, offset) {
   return target.toISOString().slice(0, 10);
 }
 
+const frequencyMonths = { monthly: 1, bimonthly: 2, quarterly: 3, halfyearly: 6, yearly: 12 };
+
+function occurrenceAt(schedule, index) {
+  const period = frequencyMonths[schedule.frequency];
+  if (period) return addMonths(schedule.date, index * period);
+  const date = new Date(schedule.date + 'T00:00:00Z');
+  date.setUTCDate(date.getUTCDate() + index * (schedule.frequency === 'weekly' ? 7 : schedule.interval));
+  return date.toISOString().slice(0, 10);
+}
+
 export function occurrences(schedule, through) {
   const due = [];
-  const months = { monthly: 1, bimonthly: 2, quarterly: 3, halfyearly: 6, yearly: 12 };
   for (let index = 0; index < 1200; index++) {
-    const next = new Date(schedule.date + 'T00:00:00Z');
-    const period = months[schedule.frequency];
-    if (!period) next.setUTCDate(next.getUTCDate() + index * (schedule.frequency === 'weekly' ? 7 : schedule.interval));
-    const date = period ? addMonths(schedule.date, index * period) : next.toISOString().slice(0, 10);
+    const date = occurrenceAt(schedule, index);
     if (date > through || (schedule.end && date > schedule.end)) break;
     due.push(date);
   }
   return due;
+}
+
+export function currentDeadline(row) {
+  const cycle = row.cycle ?? 0;
+  if (row.deadlineType !== 'recurring' && cycle > 0) return null;
+  const date = row.deadlineType === 'recurring' ? occurrenceAt(row, cycle) : row.date;
+  if (row.end && date > row.end) return null;
+  return { ...row, due: row.postponed || date, paymentId: row.id + '@' + cycle };
+}
+
+export function pendingDeadlines(book) {
+  return records(book, 'deadline').map(currentDeadline).filter(Boolean).sort((a, b) => a.due.localeCompare(b.due));
+}
+
+export function postponeDeadline(book, paymentId, date) {
+  const current = pendingDeadlines(book).find(row => row.paymentId === paymentId);
+  if (!current) throw Error('La scadenza è già stata aggiornata. Riapri la voce.');
+  if (date <= current.due) throw Error('Scegli una data successiva alla scadenza attuale.');
+  book.records.find(row => row.id === current.id).postponed = date;
+}
+
+export function payDeadline(book, paymentId, payment, through = today()) {
+  const current = pendingDeadlines(book).find(row => row.paymentId === paymentId);
+  if (!current || (book.processed || []).includes(paymentId) || book.records.some(row => row.id === paymentId)) {
+    throw Error('Pagamento già registrato o scadenza aggiornata. Riapri l’elenco.');
+  }
+  const account = records(book, 'account').find(row => row.id === payment.account);
+  const category = records(book, 'category').find(row => row.id === payment.category);
+  if (!account || !category || !payment.date || payment.date > through || payment.date < account.date) {
+    throw Error('Controlla conto, categoria e data effettiva del pagamento.');
+  }
+  const entry = { id: paymentId, kind: 'entry', type: 'expense', amount: current.amount,
+    date: payment.date, account: account.id, category: category.id, name: current.name, note: current.note };
+  book.records.push(entry);
+  book.processed = [...(book.processed || []), paymentId];
+  book.deadlineHistory = [...(book.deadlineHistory || []), { ...entry, due: current.due }];
+  const definition = book.records.find(row => row.id === current.id);
+  definition.cycle = (definition.cycle ?? 0) + 1;
+  delete definition.postponed;
+}
+
+export function reminderAt(deadline, preferences = {}) {
+  if (deadline.reminderAt && !deadline.postponed && !(deadline.cycle > 0)) return deadline.reminderAt;
+  const [offset, time] = deadline.reminderAt
+    ? [Math.round((Date.parse(deadline.date + 'T00:00Z') - Date.parse(deadline.reminderAt.slice(0, 10) + 'T00:00Z')) / 86400000),
+      deadline.reminderAt.slice(11, 16)]
+    : [preferences.days ?? 3, preferences.time || '09:00'];
+  const timestamp = new Date(deadline.due + 'T00:00:00Z');
+  timestamp.setUTCDate(timestamp.getUTCDate() - offset);
+  return timestamp.toISOString().slice(0, 10) + 'T' + time;
 }
 
 export function scheduleEntries(book, through, automaticOnly = false) {
