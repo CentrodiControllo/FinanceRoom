@@ -3,8 +3,11 @@ export const month = () => today().slice(0, 7);
 export const newBook = () => ({ version: 1, records: [], trash: [], audit: [], preferences: {} });
 
 export function cents(value) {
-  const match = String(value).trim().match(/^(-?)(\d{1,9})(?:[,.](\d{1,2}))?$/);
-  if (!match) throw Error('Inserisci un importo con al massimo due decimali.');
+  const input = String(value).trim();
+  const grouped = /^-?\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$/.test(input);
+  const normalized = grouped ? input.replaceAll('.', '') : input;
+  const match = normalized.match(/^(-?)(\d{1,9})(?:[,.](\d{1,2}))?$/);
+  if (!match) throw Error('Inserisci un importo come 9.500, 15.50 o 200.');
   return (match[1] ? -1 : 1) * (Number(match[2]) * 100 + Number((match[3] || '').padEnd(2, '0')));
 }
 

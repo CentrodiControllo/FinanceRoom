@@ -1,9 +1,13 @@
 import { decryptBook, encryptBook, createBackup, readBackup } from './crypto.mjs';
-import { today, month, newBook, cents, records, balances, totals, addMonths, scheduleEntries, amortize } from './ledger.mjs';
+import { today, month, newBook, cents, records, balances, totals, addMonths, scheduleEntries, amortize } from './ledger.mjs?v=7';
 import { schemas, labels, viewGroups } from './schema.mjs?v=6';
 
 const currency = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' });
-const format = value => currency.format(value / 100);
+const wholeCurrency = new Intl.NumberFormat('it-IT', {
+  style: 'currency', currency: 'EUR', minimumFractionDigits: 0, maximumFractionDigits: 0, useGrouping: 'always'
+});
+const amountInput = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 2, useGrouping: 'always' });
+const format = value => (value % 100 ? currency : wholeCurrency).format(value / 100);
 const trashDays = 30 * 86400000;
 const names = { income: 'Entrata', expense: 'Uscita', transfer: 'Trasferimento' };
 const parentLink = 'https://centrodicontrollo.github.io/ControlRoom/';
@@ -114,7 +118,7 @@ function field(parent, spec, value, book, editing) {
       input.checked = Boolean(value);
     } else {
       input.value = value === undefined ? ({ date: optional ? '' : today(), color: '#56ad91' }[type] || '')
-        : type === 'money' ? String(value / 100).replace('.', ',') : value;
+        : type === 'money' ? amountInput.format(value / 100) : value;
     }
   }
   input.name = name;
