@@ -35,7 +35,7 @@ export const backend = {
     return runTransaction(db, async tx => {
       const current = (await tx.get(ref)).data();
       if ((current?.revision ?? 0) !== expectedRevision) {
-        throw new Error('Archivio aggiornato altrove. Esci e accedi di nuovo.');
+        throw Object.assign(new Error('Archivio aggiornato altrove.'), { code: 'vault-conflict' });
       }
       tx.set(ref, vault);
     });

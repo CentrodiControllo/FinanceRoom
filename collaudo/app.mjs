@@ -39,8 +39,8 @@ async function task(action, failure) {
   status.textContent = '';
   try {
     await action(() => stamp === generation);
-  } catch {
-    if (stamp === generation) status.textContent = failure;
+  } catch (error) {
+    if (stamp === generation) status.textContent = typeof failure === 'function' ? failure(error) : failure;
   } finally {
     working = false;
     for (const button of buttons) button.disabled = false;
@@ -146,7 +146,7 @@ const pinField = ['pin', 'PIN di sei cifre', 'password', { inputMode: 'numeric',
 
 function setup() {
   view('Configura l’archivio');
-  item('p', 'Scegli una password di cifratura diversa da quella Firebase. Conserva il codice e reinseriscilo per confermare.');
+  item('p', 'Scegli una password di cifratura diversa da quella Firebase. Copia il codice mostrato qui e incollalo nel campo Codice di recupero per confermare.');
   const code = recoveryCode();
   item('output', code);
   button('Copia codice', () => task(async () => {
@@ -163,8 +163,14 @@ function setup() {
   });
   button('Stampa codice', () => window.print());
   form([...newPassword, codeField], 'Crea archivio', async (values, current) => {
-    validateNewPassword(values);
-    if (normalizeCode(values.code) !== normalizeCode(code)) throw new Error('Codice non confermato.');
+    if (values.password.length < 14 || values.password !== values.confirm) {
+      status.textContent = 'Le due password di cifratura devono coincidere e contenere almeno 14 caratteri.';
+      return;
+    }
+    if (normalizeCode(values.code) !== normalizeCode(code)) {
+      status.textContent = 'Il codice inserito non corrisponde. Copia il codice mostrato in questa pagina e riprova.';
+      return;
+    }
     const account = uid;
     const result = await createVault(account, values.password, code);
     if (!current()) return;
@@ -172,7 +178,14 @@ function setup() {
     if (!current()) return;
     vault = result;
     unlock();
-  }, 'Creazione non riuscita. Controlla password e codice. Se l’archivio esiste già, esci e accedi di nuovo.');
+  }, error => {
+    if (error.code === 'permission-denied') return 'Firestore ha rifiutato il salvataggio per questo account.';
+    if (error.code === 'unavailable' || error.code === 'deadline-exceeded') {
+      return 'Firestore non è raggiungibile. Verifica la connessione e riprova.';
+    }
+    if (error.code === 'vault-conflict') return 'L’archivio esiste già. Esci e accedi di nuovo per aprirlo.';
+    return 'Creazione interrotta. Esci e accedi di nuovo per verificare se l’archivio è stato salvato.';
+  });
   button('Esci', exit);
 }
 
