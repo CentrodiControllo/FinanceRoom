@@ -1,0 +1,46 @@
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.6.0/firebase-app.js';
+import {
+  initializeAuth, inMemoryPersistence, signInWithEmailAndPassword, signOut,
+  sendPasswordResetEmail
+} from 'https://www.gstatic.com/firebasejs/12.6.0/firebase-auth.js';
+import {
+  initializeFirestore, memoryLocalCache, doc, getDocFromServer, runTransaction,
+  setDoc, deleteDoc
+} from 'https://www.gstatic.com/firebasejs/12.6.0/firebase-firestore.js';
+
+const config = {
+    apiKey: "AIzaSyBUirqwQezgg6q8AcL-JLptLM4UYcuoUHE",
+    authDomain: "financeroom-57997.firebaseapp.com",
+    projectId: "financeroom-57997",
+    storageBucket: "financeroom-57997.firebasestorage.app",
+    messagingSenderId: "691414468650",
+    appId: "1:691414468650:web:b1825cb47daad43bee1b53"
+  };
+const app = initializeApp(config);
+const auth = initializeAuth(app, { persistence: inMemoryPersistence });
+const db = initializeFirestore(app, { localCache: memoryLocalCache() });
+const reference = (uid, name) => doc(db, 'financeRoomPhase2', uid, 'security', name);
+const read = async ref => (await getDocFromServer(ref)).data() ?? null;
+
+export const backend = {
+  async login(email, password) {
+    const { user } = await signInWithEmailAndPassword(auth, email, password);
+    return user.uid;
+  },
+  logout: () => signOut(auth),
+  reset: email => sendPasswordResetEmail(auth, email),
+  vault: uid => read(reference(uid, 'vault')),
+  saveVault(uid, vault, expectedRevision) {
+    const ref = reference(uid, 'vault');
+    return runTransaction(db, async tx => {
+      const current = (await tx.get(ref)).data();
+      if ((current?.revision ?? 0) !== expectedRevision) {
+        throw new Error('Archivio aggiornato altrove. Esci e accedi di nuovo.');
+      }
+      tx.set(ref, vault);
+    });
+  },
+  sample: uid => read(reference(uid, 'sample')),
+  saveSample: (uid, value) => setDoc(reference(uid, 'sample'), value),
+  deleteSample: uid => deleteDoc(reference(uid, 'sample'))
+};
