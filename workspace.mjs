@@ -8,6 +8,12 @@ const trashDays = 30 * 86400000;
 const names = { income: 'Entrata', expense: 'Uscita', transfer: 'Trasferimento' };
 const parentLink = 'https://centrodicontrollo.github.io/ControlRoom/';
 const auditLimit = 2000;
+const dashboardMetrics = ['Saldo complessivo', 'Disponibilità libera', 'Entrate', 'Uscite',
+  'Avanzo o disavanzo', 'Risparmi accantonati', 'Patrimonio netto'];
+const defaultAccent = '#56ad91';
+const validAccent = value => /^#[\da-f]{6}$/i.test(value ?? '');
+const position = (saved, id, fallback) => Number.isInteger(saved?.[id]?.position) && saved[id].position > 0
+  ? saved[id].position : fallback;
 
 function element(tag, value = '', parent, className) {
   const node = document.createElement(tag);
@@ -216,6 +222,7 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
   const money = value => privacy ? '••••••' : format(value);
   const say = value => { if (!closed) status.textContent = value; };
   const lookup = id => book.records.find(row => row.id === id)?.name || '—';
+  const sectionName = id => book.preferences.navigation?.sections?.[id]?.name || labels[id];
 
   onClose(() => {
     closed = true;
@@ -224,6 +231,7 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
     editing = null;
     document.documentElement.removeAttribute('data-theme');
     document.documentElement.style.removeProperty('--transparency');
+    document.documentElement.style.removeProperty('--app-color');
   });
 
   function applyPreferences() {
@@ -231,6 +239,8 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
     if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
     else document.documentElement.removeAttribute('data-theme');
     document.documentElement.style.setProperty('--transparency', Math.max(0, Math.min(1, Number(book.preferences.transparency ?? .5))));
+    const accent = book.preferences.accent;
+    document.documentElement.style.setProperty('--app-color', validAccent(accent) ? accent : defaultAccent);
   }
 
   async function accept(envelope) {
@@ -382,12 +392,14 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
     period.addEventListener('change', () => { filter.period = period.value; render(); });
     button(chooser, '+ Nuovo movimento', () => edit('entry'), 'primary');
     const cards = element('div', '', section, 'metrics');
-    const metrics = [['Saldo complessivo', balance], ['Disponibilità libera', balance - saved], ['Entrate', flow.income],
-      ['Uscite', flow.expense], ['Avanzo o disavanzo', flow.net], ['Risparmi accantonati', saved], ['Patrimonio netto', netWorth(book)]];
-    for (const [title, value] of metrics) {
+    const metricValues = [balance, balance - saved, flow.income, flow.expense, flow.net, saved, netWorth(book)];
+    const metricSettings = book.preferences.metrics;
+    const order = dashboardMetrics.map((title, index) => ({ title, index, value: metricValues[index] }))
+      .sort((a, b) => position(metricSettings, a.index, a.index + 1) - position(metricSettings, b.index, b.index + 1));
+    for (const { title, value, index } of order) {
       if ((book.preferences.hiddenMetrics || []).includes(title)) continue;
       const card = element('article', '', cards, 'glass-panel metric');
-      element('span', title, card);
+      element('span', metricSettings?.[index]?.name || title, card);
       element('strong', money(value), card);
     }
     const grid = element('div', '', section, 'dashboard-grid');
@@ -517,7 +529,7 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
 
   function calculator(section, initial = {}) {
     section.replaceChildren();
-    element('h2', labels.calculator, section);
+    element('h2', sectionName('calculator'), section);
     const result = element('div', '', section);
     const specs = [['principal', 'Capitale', 'money'], ['rate', 'TAN (%)', 'decimal'], ['months', 'Durata (mesi)', 'integer']];
     formIn(section, specs, initial, data => {
@@ -610,19 +622,91 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
   }
 
   function settings(section) {
-    const metrics = ['Saldo complessivo', 'Disponibilità libera', 'Entrate', 'Uscite', 'Avanzo o disavanzo', 'Risparmi accantonati', 'Patrimonio netto'];
-    const specs = [['theme', 'Tema', { system: 'Sistema', light: 'Chiaro', dark: 'Scuro' }],
-      ['transparency', 'Trasparenza (0–1)', 'decimal'], ...metrics.map((title, index) => ['m' + index, 'Mostra ' + title, 'checkbox'])];
-    const previous = { theme: 'system', transparency: .5, ...book.preferences };
-    for (const [index, title] of metrics.entries()) previous['m' + index] = !(previous.hiddenMetrics || []).includes(title);
-    formIn(section, specs, previous, data => {
-      if (data.transparency < 0 || data.transparency > 1) throw Error('La trasparenza deve essere tra 0 e 1.');
+    const prefs = book.preferences;
+    const form = element('form', '', section, 'customization');
+    const appearance = element('fieldset', '', form, 'fields');
+    element('legend', 'Aspetto', appearance);
+    field(appearance, ['appName', 'Nome visualizzato', 'text'], prefs.appName || 'Finance Room', book).maxLength = 48;
+    field(appearance, ['accent', 'Colore principale', 'color'], prefs.accent || defaultAccent, book);
+    field(appearance, ['theme', 'Tema', { system: 'Sistema', light: 'Chiaro', dark: 'Scuro' }], prefs.theme || 'system', book);
+    const transparency = field(appearance, ['transparency', 'Trasparenza (0–1)', 'decimal'], prefs.transparency ?? .5, book);
+    transparency.min = '0';
+    transparency.max = '1';
+
+    function options(container, id, original, saved, defaultPosition, visible, canHide = true) {
+      const row = element('div', '', container, 'customization-row');
+      element('strong', original, row);
+      field(row, [id + '-name', 'Etichetta', 'text'], saved?.name || original, book).maxLength = 48;
+      const order = field(row, [id + '-order', 'Posizione', 'integer'], defaultPosition, book);
+      order.min = '1';
+      order.max = '99';
+      if (canHide) field(row, [id + '-visible', 'Mostra', 'checkbox'], visible, book);
+    }
+
+    const navigation = element('details', '', form, 'customization-group');
+    element('summary', 'Menu e nomi delle sezioni', navigation);
+    element('p', 'I numeri più bassi vengono mostrati prima. Puoi nascondere singole voci o interi gruppi.', navigation, 'muted');
+    for (const [index, [title, keys]] of viewGroups.entries()) {
+      const group = keys[0];
+      const prefsGroup = prefs.navigation?.groups?.[group];
+      options(navigation, 'group-' + group, title, prefsGroup, position(prefs.navigation?.groups, group, index + 1),
+        !prefsGroup?.hidden, group !== 'dashboard');
+      for (const [index, id] of keys.entries()) {
+        if (group === 'dashboard') continue;
+        const prefsSection = prefs.navigation?.sections?.[id];
+        options(navigation, 'section-' + id, labels[id], prefsSection,
+          position(prefs.navigation?.sections, id, index + 1), !prefsSection?.hidden);
+      }
+    }
+
+    const metrics = element('details', '', form, 'customization-group');
+    element('summary', 'Riquadri della dashboard', metrics);
+    for (const [index, title] of dashboardMetrics.entries()) {
+      options(metrics, 'metric-' + index, title, prefs.metrics?.[index], position(prefs.metrics, index, index + 1),
+        !(prefs.hiddenMetrics || []).includes(title));
+    }
+
+    for (const control of form.querySelectorAll('input,select')) control.addEventListener('invalid', () => {
+      const group = control.closest('details');
+      if (group) group.open = true;
+    });
+    const actions = element('div', '', form, 'actions');
+    element('button', 'Salva personalizzazione', actions, 'primary').type = 'submit';
+    button(actions, 'Ripristina impostazioni predefinite', () => {
       void save(next => {
-        Object.assign(next.preferences, { theme: data.theme, transparency: data.transparency,
-          hiddenMetrics: metrics.filter((_, index) => !data['m' + index]) });
-      }, 'Preferenze salvate.');
-    }, 'Salva preferenze');
-    element('p', 'Finance Room · IDE-011 · 0.3.0', section, 'muted');
+        for (const key of ['appName', 'accent', 'theme', 'transparency', 'navigation', 'metrics', 'hiddenMetrics']) {
+          delete next.preferences[key];
+        }
+      }, 'Impostazioni predefinite ripristinate.');
+    });
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const data = new FormData(form);
+      const text = key => String(data.get(key) || '').trim().slice(0, 48);
+      function read(id) {
+        return { name: text(id + '-name'), position: Number(data.get(id + '-order')),
+          hidden: data.get(id + '-visible') !== 'on' };
+      }
+      const groups = {};
+      const sections = {};
+      for (const [, keys] of viewGroups) {
+        groups[keys[0]] = read('group-' + keys[0]);
+        for (const id of keys) {
+          if (id !== 'dashboard') sections[id] = read('section-' + id);
+        }
+      }
+      groups.dashboard.hidden = false;
+      const metricOptions = dashboardMetrics.map((_, index) => read('metric-' + index));
+      const accent = text('accent');
+      void save(next => Object.assign(next.preferences, {
+        appName: text('appName') || 'Finance Room',
+        accent: validAccent(accent) ? accent : defaultAccent,
+        theme: text('theme'), transparency: Number(data.get('transparency')),
+        navigation: { groups, sections }, metrics: metricOptions,
+        hiddenMetrics: dashboardMetrics.filter((_, index) => metricOptions[index].hidden)
+      }), 'Personalizzazione salvata.');
+    });
+    element('p', 'Finance Room · IDE-011 · 0.4.0', section, 'muted');
   }
 
   function backup(section) {
@@ -682,7 +766,7 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
     root.replaceChildren();
     toolbar = element('header', '', root, 'glass-panel topbar');
     const top = element('div', '', toolbar, 'topline');
-    element('h1', 'Finance Room', top);
+    element('h1', book.preferences.appName || 'Finance Room', top);
     const controls = element('div', '', top, 'actions toolbar-actions');
     const link = element('a', 'ControlRoom', controls, 'pill');
     link.href = parentLink;
@@ -702,24 +786,35 @@ export function mountWorkspace({ root, status, backend, uid, guardedKey, lock, e
       (privacy ? '' : ' M3 3l18 18'));
     svg.append(shape);
     visibility.prepend(svg);
+    button(controls, 'Personalizza', () => go('settings'));
     button(controls, 'Blocca', lock);
     button(controls, 'Esci', exit);
     const nav = element('nav', '', toolbar, 'nav');
     nav.setAttribute('aria-label', 'Sezioni');
-    for (const [title, keys] of viewGroups) {
+    const groups = book.preferences.navigation?.groups;
+    const sections = book.preferences.navigation?.sections;
+    const menuGroups = viewGroups.map(([title, keys], index) => ({ title, keys, id: keys[0], index }))
+      .sort((a, b) => position(groups, a.id, a.index + 1) - position(groups, b.id, b.index + 1));
+    for (const { title, keys, id } of menuGroups) {
+      if (groups?.[id]?.hidden && id !== 'dashboard') continue;
+      const visible = keys.filter(key => !sections?.[key]?.hidden)
+        .sort((a, b) => position(sections, a, keys.indexOf(a) + 1) - position(sections, b, keys.indexOf(b) + 1));
+      if (!visible.length && id !== 'dashboard') continue;
+      const label = groups?.[id]?.name || title;
       if (keys.length === 1) {
-        const node = button(nav, title, () => go(keys[0]));
-        if (page === keys[0]) node.classList.add('primary');
+        const node = button(nav, label, () => go(id));
+        if (page === id) node.classList.add('primary');
       } else {
         const group = element('details', '', nav);
-        const heading = element('summary', title, group, keys.includes(page) ? 'primary' : undefined);
+        const heading = element('summary', label, group, keys.includes(page) ? 'primary' : undefined);
         if (keys.includes(page)) heading.setAttribute('aria-current', 'true');
         const menu = element('div', '', group, 'glass-panel menu');
-        for (const key of keys) button(menu, labels[key], key === 'security' ? security : () => go(key));
+        for (const key of visible) button(menu, sectionName(key), key === 'security' ? security : () => go(key));
       }
     }
     body = element('div', '', root, 'workspace-content');
-    const section = panel(body, page === 'calculator' ? '' : labels[page]);
+    const section = panel(body, page === 'calculator' ? '' : page === 'dashboard'
+      ? groups?.dashboard?.name || labels.dashboard : sectionName(page));
     if (Object.hasOwn(schemas, page)) {
       if (editing) ledgerEditor(section, page);
       else {
